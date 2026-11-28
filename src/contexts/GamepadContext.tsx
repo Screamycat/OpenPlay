@@ -1598,6 +1598,10 @@ export const GamepadProvider: React.FC<GamepadProviderProps> = ({
           : [];
       for (const pad of webPads) {
         if (pad && pad.connected) {
+          // Ignore non-gamepad HID/virtual pointer devices (e.g. 3-button fake mice exposed as joysticks)
+          if (pad.mapping !== "standard" && pad.buttons.length < 4) {
+            continue;
+          }
           activeButtons = pad.buttons.map((b) =>
             typeof b === "number" ? b : b.pressed ? Math.max(0.6, b.value) : b.value
           );

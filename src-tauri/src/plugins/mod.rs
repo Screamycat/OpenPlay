@@ -10,12 +10,16 @@ pub struct PluginSetting {
     pub id: String,
     pub label: String,
     #[serde(rename = "type")]
-    pub setting_type: String, // "boolean", "select", "string", "number"
+    pub setting_type: String, // "boolean", "select", "string", "number", "file", "directory"
     pub default: serde_json::Value,
     #[serde(default)]
     pub options: Option<Vec<String>>,
     #[serde(default)]
     pub placeholder: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub filter: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -522,4 +526,301 @@ pub fn seed_bundled_plugins() -> Result<(), String> {
     let plugins_dir = get_plugins_dir();
     fs::create_dir_all(&plugins_dir).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Checks whether a plugin is installed in `plugins_dir`, enabled in `db`,
+/// and explicitly declares `permission` in its on-disk manifest.
+pub fn plugin_has_permission_in(
+    db: &Database,
+    plugins_dir: &Path,
+    plugin_id: &str,
+    permission: &str,
+) -> Result<bool, String> {
+    let clean_id = plugin_id.trim().to_lowercase();
+    if clean_id.is_empty() || !clean_id.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
+        return Ok(false);
+    }
+
+    let entries = match fs::read_dir(plugins_dir) {
+        Ok(e) => e,
+        Err(_) => return Ok(false),
+    };
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let manifest_path = if path.join("plugin.json").exists() {
+            path.join("plugin.json")
+        } else if path.join("manifest.json").exists() {
+            path.join("manifest.json")
+        } else {
+            continue;
+        };
+
+        let Ok(content) = fs::read_to_string(&manifest_path) else {
+            continue;
+        };
+        let Ok(manifest) = serde_json::from_str::<PluginManifest>(&content) else {
+            continue;
+        };
+
+        if manifest.id.trim().to_lowercase() != clean_id {
+            continue;
+        }
+
+        if !is_plugin_enabled(db, &manifest.id) {
+            return Ok(false);
+        }
+
+        let granted = manifest
+            .permissions
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(permission));
+        return Ok(granted);
+    }
+
+    Ok(false)
+}
+
+/// Checks whether an installed, enabled plugin declares `permission`.
+pub fn plugin_has_permission(db: &Database, plugin_id: &str, permission: &str) -> Result<bool, String> {
+    plugin_has_permission_in(db, &get_plugins_dir(), plugin_id, permission)
+}
+
+/// Ensures an installed, enabled plugin has at least one of `required_permissions`.
+pub fn require_plugin_any_permission(
+    db: &Database,
+    plugin_id: &str,
+    required_permissions: &[&str],
+) -> Result<(), String> {
+    for perm in required_permissions {
+        if plugin_has_permission(db, plugin_id, perm)? {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "Plugin '{}' is either disabled or does not declare required permission ({}).",
+        plugin_id,
+        required_permissions.join(" or ")
+    ))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginCommandOutput {
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Runs a short-lived companion executable on behalf of an authorized plugin
+/// (strictly gated by the `"process:run"` permission in its manifest).
+/// Never invokes a shell and enforces a bounded execution timeout.
+pub fn run_plugin_command(
+    db: &Database,
+    plugin_id: &str,
+    executable: &str,
+    args: &[String],
+    working_dir: Option<&str>,
+    timeout_ms: Option<u64>,
+) -> Result<PluginCommandOutput, String> {
+    require_plugin_any_permission(db, plugin_id, &["process:run"])?;
+
+    let trimmed = executable.trim();
+    if trimmed.is_empty() {
+        return Err("Executable path is empty.".to_string());
+    }
+
+    let (exe_path, mut full_args) = crate::launcher::resolve_executable_command(trimmed)
+        .ok_or_else(|| format!("Executable not found at '{}'.", trimmed))?;
+    full_args.extend(args.iter().cloned());
+
+    let mut cmd = std::process::Command::new(&exe_path);
+    cmd.args(&full_args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    if let Some(dir) = working_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        let dir_path = Path::new(dir);
+        if dir_path.is_dir() {
+            cmd.current_dir(dir_path);
+        }
+    } else if let Some(parent) = exe_path.parent().filter(|p| !p.as_os_str().is_empty() && p.is_dir()) {
+        cmd.current_dir(parent);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to execute '{}': {}", trimmed, e))?;
+
+    let mut stdout_reader = child.stdout.take();
+    let mut stderr_reader = child.stderr.take();
+
+    let stdout_handle = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        if let Some(ref mut r) = stdout_reader {
+            let _ = r.read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        if let Some(ref mut r) = stderr_reader {
+            let _ = r.read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+
+    let limit = std::time::Duration::from_millis(timeout_ms.unwrap_or(15_000).clamp(1_000, 30_000));
+    let start = std::time::Instant::now();
+    let exit_code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code().unwrap_or(-1),
+            Ok(None) => {
+                if start.elapsed() >= limit {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(format!("Command '{}' timed out after {} ms.", trimmed, limit.as_millis()));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(e) => {
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(format!("Failed while waiting for '{}': {}", trimmed, e));
+            }
+        }
+    };
+
+    let stdout = stdout_handle.join().unwrap_or_default();
+    let stderr = stderr_handle.join().unwrap_or_default();
+
+    Ok(PluginCommandOutput {
+        exit_code,
+        stdout,
+        stderr,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn plugin_permission_checks_enforce_enabled_and_declared_permissions() {
+        let tmp = std::env::temp_dir().join(format!("openplay_perm_test_{}", uuid::Uuid::new_v4()));
+        let plugins_dir = tmp.join("plugins");
+        let plugin_dir = plugins_dir.join("sample-launcher");
+        fs::create_dir_all(&plugin_dir).unwrap();
+
+        let db = Database::new_at_path(&tmp.join("test.db")).unwrap();
+
+        fs::write(
+            plugin_dir.join("plugin.json"),
+            r#"{
+              "id": "sample-launcher",
+              "name": "Sample Launcher",
+              "version": "1.0.0",
+              "author": "Test",
+              "description": "Generic launch wrapper test plugin",
+              "icon": "icon.png",
+              "entry": "index.js",
+              "permissions": ["launch:custom", "library:read"],
+              "settings": [
+                {
+                  "id": "executablePath",
+                  "label": "Wrapper Binary",
+                  "type": "file",
+                  "default": "",
+                  "description": "Path to wrapper binary"
+                }
+              ]
+            }"#,
+        )
+        .unwrap();
+        fs::write(plugin_dir.join("icon.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        fs::write(plugin_dir.join("index.js"), "OpenPlay.registerPlugin('sample-launcher', () => {});").unwrap();
+
+        assert!(plugin_has_permission_in(&db, &plugins_dir, "sample-launcher", "launch:custom").unwrap());
+        assert!(plugin_has_permission_in(&db, &plugins_dir, "sample-launcher", "library:read").unwrap());
+        assert!(!plugin_has_permission_in(&db, &plugins_dir, "sample-launcher", "network:all").unwrap());
+        assert!(!plugin_has_permission_in(&db, &plugins_dir, "../sample-launcher", "launch:custom").unwrap());
+
+        toggle_plugin(&db, "sample-launcher", false).unwrap();
+        assert!(!plugin_has_permission_in(&db, &plugins_dir, "sample-launcher", "launch:custom").unwrap());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn extract_plugin_zip_parses_file_setting_and_permissions() {
+        let tmp = std::env::temp_dir().join(format!("openplay_zip_test_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let zip_path = tmp.join("sample-launcher.zip");
+        let dest_dir = tmp.join("plugins");
+
+        {
+            let file = fs::File::create(&zip_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+
+            zip.start_file("plugin.json", options).unwrap();
+            zip.write_all(
+                br#"{
+                  "id": "sample-launcher",
+                  "name": "Sample Launcher",
+                  "version": "1.0.0",
+                  "author": "Test",
+                  "description": "Generic launch wrapper test plugin",
+                  "icon": "icon.png",
+                  "entry": "index.js",
+                  "permissions": ["launch:custom"],
+                  "settings": [
+                    {
+                      "id": "executablePath",
+                      "label": "Wrapper Binary",
+                      "type": "file",
+                      "default": "",
+                      "description": "Select binary"
+                    }
+                  ]
+                }"#,
+            )
+            .unwrap();
+
+            zip.start_file("icon.png", options).unwrap();
+            zip.write_all(b"\x89PNG\r\n\x1a\n").unwrap();
+
+            zip.start_file("index.js", options).unwrap();
+            zip.write_all(b"OpenPlay.registerPlugin('sample-launcher', function(api) {});").unwrap();
+
+            zip.finish().unwrap();
+        }
+
+        let (plugin_id, installed_dir, manifest) =
+            extract_and_install_plugin_zip_to(&zip_path, &dest_dir).unwrap();
+        assert_eq!(plugin_id, "sample-launcher");
+        assert!(installed_dir.join("index.js").exists());
+        let settings = manifest.settings.unwrap();
+        assert_eq!(settings[0].setting_type, "file");
+        assert_eq!(settings[0].description.as_deref(), Some("Select binary"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

@@ -107,8 +107,10 @@ Supported setting types:
 - `select`: A dropdown or segmented choice (requires `options` array).
 - `string`: A text input field with optional `placeholder`.
 - `number`: A numeric input field.
+- `file`: A file path input with a native **Browse** file picker button (optional `filter`, e.g. `".exe"`).
+- `directory`: A folder path input with a native **Browse** folder picker button.
 
-Settings are persisted in OpenPlay's SQLite database and available to your plugin.
+Any setting may also include an optional `description` string rendered as helper text in the configuration modal. Settings are persisted in OpenPlay's SQLite database and available to your plugin via `api.getConfig()`.
 
 ---
 
@@ -155,13 +157,15 @@ Your entrypoint script runs when the plugin is loaded in OpenPlay via `OpenPlay.
 ```
 
 ### Available `api` methods:
+- `api.getConfig()`: Returns the plugin's merged configuration object (manifest defaults overlaid with user-saved values). Saving settings in Plugins Manager hot-reloads the plugin automatically.
+- `api.hasPermission(permission)`: Checks whether a capability string is declared in the plugin's manifest `permissions`.
 - `api.registerAction(slotName, actionDefinition)`: Adds dynamic buttons into OpenPlay UI slots (such as `"edit-game:identifiers"`). When the plugin is disabled, contributed actions are unmounted in real time.
-- `api.on(eventName, handler)`: Listens to lifecycle events (`game:launch`, `game:exit`). Automatically unsubscribed on plugin unload.
+- `api.registerPlayAction(actionDefinition)`: Contributes a dynamic launch option to OpenPlay's **80/20 Split Play button** only for games where `appliesTo(game)` returns `true`. Supports `{ id, name, description?, isPrimary?: boolean | ((game) => boolean), appliesTo(game), onLaunch(game) }`.
+- `api.getLaunchContext(gameId)`: Returns resolved read-only launch metadata for a game (ROM/executable path, install directory, launch arguments, resolved emulator binary, RetroArch core name, Flatpak flag). Requires `"library:read"` or `"launch:custom"` in `permissions`.
+- `api.launchGame(gameId, { executable, args?, workingDir?, env? })`: Launches a game through a custom executable with an exact argument array while preserving OpenPlay's playtime tracking, running state, and cloud-save-on-exit lifecycle. Requires `"launch:custom"` in `permissions` (enforced by the Rust backend).
+- `api.runCommand({ executable, args?, workingDir?, timeoutMs? })`: Runs a short-lived companion CLI executable (with bounded timeout, no shell, and no console window popup on Windows) and returns `{ exit_code, stdout, stderr }`. Requires `"process:run"` in `permissions`.
+- `api.on(eventName, handler)`: Listens to lifecycle events (`game:launch`, `game:exit`, `game:updated`). Automatically unsubscribed on plugin unload.
 - `api.setInterval(callback, ms)` / `api.clearInterval(id)`: Managed interval timers that clean up automatically when the plugin is disabled.
-- `api.fs.detectSteamAppId(installDir?, gameTitle?)`: Recursively scans game directories for emulator files (`steam_emu.ini`, `steam_appid.txt`, etc.) or searches Steam store by game title.
-- `api.achievements.sync(gameId, appId, installDir)`: Syncs local emulator save files with OpenPlay's SQLite database and schema.
-- `api.achievements.showOverlay(gameTitle, achievement)`: Dispatches the transparent corner achievement overlay.
-- `api.achievements.showTestOverlay(gameTitle, title, desc)`: Triggers a test in-game toast overlay with audio.
 
 ---
 

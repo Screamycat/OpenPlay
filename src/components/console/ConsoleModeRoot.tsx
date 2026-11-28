@@ -45,7 +45,7 @@ interface ConsoleModeRootProps {
   isExternalModalOpen: boolean;
   onRequestHydrateGame: (gameId: string, siblingIds?: string[]) => void;
   onUpdateAppConfig: (partial: Partial<AppConfig>) => Promise<void> | void;
-  onLaunchGame: (game: Game) => void;
+  onLaunchGame: (game: Game, actionId?: string) => void;
   onInstallGame: (game: Game) => void;
   onToggleFavorite: (game: Game) => void;
   onUpdateGame?: (updated: Game) => void;

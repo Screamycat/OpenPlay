@@ -367,11 +367,34 @@ pub fn start_native_gamepad_watcher_with_callback<F>(
 }
 
 #[cfg(target_os = "linux")]
+fn has_gamepad_key_capability(cap_path: &std::path::Path) -> bool {
+    let Ok(cap_str) = std::fs::read_to_string(cap_path) else {
+        return false;
+    };
+    // Linux capabilities/key is space-separated hex words (64-bit on x86_64/aarch64) from highest word to lowest word.
+    // BTN_JOYSTICK (0x120 = 288) -> word 4, bit 32 (1 << 32)
+    // BTN_GAMEPAD / BTN_SOUTH (0x130 = 304) -> word 4, bit 48 (1 << 48)
+    // Mouse-only / virtual pointer devices (e.g. BTN_LEFT/RIGHT/MIDDLE = 0x110..0x112 -> 0x70000) have neither bit set.
+    let words: Vec<&str> = cap_str.split_whitespace().rev().collect();
+    if words.len() > 4 {
+        if let Ok(w4) = u64::from_str_radix(words[4], 16) {
+            let gamepad_mask = (1u64 << 48) | (1u64 << 32);
+            return (w4 & gamepad_mask) != 0;
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
 fn find_linux_gamepad_device() -> Option<(PathBuf, String, bool)> {
-    // 1. Prefer /dev/input/js0..js3 if joydev module is loaded
-    for idx in 0..4 {
+    // 1. Prefer /dev/input/js0..js7 if joydev module is loaded AND the device advertises real gamepad/joystick buttons
+    for idx in 0..8 {
         let js_path = PathBuf::from(format!("/dev/input/js{}", idx));
         if js_path.exists() {
+            let cap_path = PathBuf::from(format!("/sys/class/input/js{}/device/capabilities/key", idx));
+            if !has_gamepad_key_capability(&cap_path) {
+                continue;
+            }
             let name_path = format!("/sys/class/input/js{}/device/name", idx);
             let name = std::fs::read_to_string(name_path)
                 .unwrap_or_else(|_| "Linux Gamepad".to_string())
@@ -381,7 +404,7 @@ fn find_linux_gamepad_device() -> Option<(PathBuf, String, bool)> {
         }
     }
 
-    // 2. Fallback: scan /sys/class/input/event* for devices supporting BTN_GAMEPAD / BTN_SOUTH (bit 0x130 = 304)
+    // 2. Fallback: scan /sys/class/input/event* for devices supporting BTN_GAMEPAD / BTN_SOUTH or BTN_JOYSTICK
     if let Ok(entries) = std::fs::read_dir("/sys/class/input") {
         for entry in entries.flatten() {
             let fname = entry.file_name().to_string_lossy().to_string();
@@ -389,25 +412,15 @@ fn find_linux_gamepad_device() -> Option<(PathBuf, String, bool)> {
                 continue;
             }
             let cap_path = entry.path().join("device/capabilities/key");
-            let Ok(cap_str) = std::fs::read_to_string(&cap_path) else {
-                continue;
-            };
-            // Linux capabilities/key is space-separated 64-bit hex words from highest word to lowest word.
-            // Bit 304 (0x130 BTN_SOUTH) is in word index 4 (304 / 64 = 4, bit 304 % 64 = 48 -> mask 1 << 48).
-            let words: Vec<&str> = cap_str.split_whitespace().rev().collect();
-            if words.len() > 4 {
-                if let Ok(w4) = u64::from_str_radix(words[4], 16) {
-                    if (w4 & (1u64 << 48)) != 0 {
-                        let dev_path = PathBuf::from(format!("/dev/input/{}", fname));
-                        if dev_path.exists() {
-                            let name_path = entry.path().join("device/name");
-                            let name = std::fs::read_to_string(name_path)
-                                .unwrap_or_else(|_| "Linux Evdev Controller".to_string())
-                                .trim()
-                                .to_string();
-                            return Some((dev_path, name, false));
-                        }
-                    }
+            if has_gamepad_key_capability(&cap_path) {
+                let dev_path = PathBuf::from(format!("/dev/input/{}", fname));
+                if dev_path.exists() {
+                    let name_path = entry.path().join("device/name");
+                    let name = std::fs::read_to_string(name_path)
+                        .unwrap_or_else(|_| "Linux Evdev Controller".to_string())
+                        .trim()
+                        .to_string();
+                    return Some((dev_path, name, false));
                 }
             }
         }

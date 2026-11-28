@@ -6961,6 +6961,64 @@ fn save_plugin_config(plugin_id: String, config_json: String, state: State<'_, A
 }
 
 #[tauri::command]
+fn get_plugin_launch_context(
+    plugin_id: String,
+    game_id: String,
+    state: State<'_, AppState>,
+) -> Result<launcher::GameLaunchContext, String> {
+    plugins::require_plugin_any_permission(&state.db, &plugin_id, &["launch:custom", "library:read"])?;
+    GameLauncher::resolve_game_launch_context(&state.db, &game_id)
+}
+
+#[tauri::command]
+fn launch_game_via_plugin(
+    plugin_id: String,
+    game_id: String,
+    executable: String,
+    args: Option<Vec<String>>,
+    working_dir: Option<String>,
+    env: Option<std::collections::HashMap<String, String>>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    plugins::require_plugin_any_permission(&state.db, &plugin_id, &["launch:custom"])?;
+    GameLauncher::launch_custom_command(
+        launcher::LauncherEventSink::Tauri(app),
+        state.db.clone(),
+        game_id,
+        executable,
+        args.unwrap_or_default(),
+        working_dir,
+        env.unwrap_or_default(),
+    )
+}
+
+#[tauri::command]
+async fn run_plugin_command(
+    plugin_id: String,
+    executable: String,
+    args: Option<Vec<String>>,
+    working_dir: Option<String>,
+    timeout_ms: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<plugins::PluginCommandOutput, String> {
+    let db = state.db.clone();
+    let args_vec = args.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        plugins::run_plugin_command(
+            &db,
+            &plugin_id,
+            &executable,
+            &args_vec,
+            working_dir.as_deref(),
+            timeout_ms,
+        )
+    })
+    .await
+    .map_err(|e| format!("Plugin command task failed: {}", e))?
+}
+
+#[tauri::command]
 fn open_plugins_folder() -> Result<(), String> {
     let dir = plugins::get_plugins_dir();
     let _ = std::fs::create_dir_all(&dir);
@@ -7349,6 +7407,9 @@ pub fn run() {
             toggle_plugin,
             get_plugin_config,
             save_plugin_config,
+            get_plugin_launch_context,
+            launch_game_via_plugin,
+            run_plugin_command,
             open_plugins_folder,
             get_filesystem_roots,
             list_directory_entries,

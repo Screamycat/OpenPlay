@@ -38,6 +38,7 @@ import {
   resolveImageSrc,
 } from "../../utils/image";
 import { formatLastPlayed, formatReleaseYear } from "../../utils/date";
+import { pluginRuntime } from "../../utils/pluginRuntime";
 import {
   ALL_COMPLETION_STATUSES,
   CompletionStatus,
@@ -75,7 +76,7 @@ interface ConsoleGameDetailsProps {
   achievementSummary?: AchievementSummaryLite | null;
   lastPlayedDateFormat?: "date_and_time" | "date_only";
   onBack: () => void;
-  onLaunchGame: (game: Game) => void;
+  onLaunchGame: (game: Game, actionId?: string) => void;
   onInstallGame: (game: Game) => void;
   onToggleFavorite: (game: Game) => void;
   onUpdateGame?: (updated: Game) => void;
@@ -294,7 +295,11 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
     if (isRunning || isLaunching) return;
     playLaunch();
     if (game.is_installed) {
-      onLaunchGame(game);
+      const userPrimary = game.play_actions?.find((a) => a.is_primary);
+      const pluginPrimary = !userPrimary
+        ? pluginRuntime.getPlayActionsForGame(game).find((a) => a.isPrimary)
+        : undefined;
+      onLaunchGame(game, userPrimary?.id ?? pluginPrimary?.actionId);
     } else {
       onInstallGame(game);
     }

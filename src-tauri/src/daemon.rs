@@ -1165,6 +1165,88 @@ pub async fn handle_rpc_call(
             cloud_sync::spawn_background_export(db.clone());
             Ok(serde_json::to_value(info).map_err(|e| e.to_string())?)
         }
+        "get_plugin_launch_context" => {
+            let plugin_id = get_str_param(&params, &["pluginId", "plugin_id"])
+                .ok_or_else(|| "Missing pluginId".to_string())?;
+            let game_id = get_str_param(&params, &["gameId", "game_id"])
+                .ok_or_else(|| "Missing gameId".to_string())?;
+            plugins::require_plugin_any_permission(db, &plugin_id, &["launch:custom", "library:read"])?;
+            let ctx = GameLauncher::resolve_game_launch_context(db, &game_id)?;
+            Ok(serde_json::to_value(ctx).map_err(|e| e.to_string())?)
+        }
+        "launch_game_via_plugin" => {
+            let plugin_id = get_str_param(&params, &["pluginId", "plugin_id"])
+                .ok_or_else(|| "Missing pluginId".to_string())?;
+            let game_id = get_str_param(&params, &["gameId", "game_id"])
+                .ok_or_else(|| "Missing gameId".to_string())?;
+            let executable = get_str_param(&params, &["executable", "executablePath", "executable_path"])
+                .ok_or_else(|| "Missing executable".to_string())?;
+            let args: Vec<String> = params
+                .get("args")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| item.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let working_dir = get_str_param(&params, &["workingDir", "working_dir"]);
+            let env: std::collections::HashMap<String, String> = params
+                .get("env")
+                .and_then(|v| v.as_object())
+                .map(|obj| {
+                    obj.iter()
+                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            plugins::require_plugin_any_permission(db, &plugin_id, &["launch:custom"])?;
+            let sink = crate::launcher::LauncherEventSink::Daemon(emitter.clone());
+            let res = GameLauncher::launch_custom_command(
+                sink,
+                db.clone(),
+                game_id,
+                executable,
+                args,
+                working_dir,
+                env,
+            )?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "run_plugin_command" => {
+            let plugin_id = get_str_param(&params, &["pluginId", "plugin_id"])
+                .ok_or_else(|| "Missing pluginId".to_string())?;
+            let executable = get_str_param(&params, &["executable", "executablePath", "executable_path"])
+                .ok_or_else(|| "Missing executable".to_string())?;
+            let args: Vec<String> = params
+                .get("args")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| item.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let working_dir = get_str_param(&params, &["workingDir", "working_dir"]);
+            let timeout_ms = params
+                .get("timeoutMs")
+                .or_else(|| params.get("timeout_ms"))
+                .and_then(|v| v.as_u64());
+            let db_clone = db.clone();
+            let out = tokio::task::spawn_blocking(move || {
+                plugins::run_plugin_command(
+                    &db_clone,
+                    &plugin_id,
+                    &executable,
+                    &args,
+                    working_dir.as_deref(),
+                    timeout_ms,
+                )
+            })
+            .await
+            .map_err(|e| format!("Plugin command task failed: {}", e))??;
+            Ok(serde_json::to_value(out).map_err(|e| e.to_string())?)
+        }
 
         // --- 6. Cloud Sync & Backups ---
         "get_cloud_sync_status" => {

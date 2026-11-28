@@ -1254,6 +1254,9 @@ export function App() {
       handleSelectGame(target.id);
       setIsLaunchingId(target.id);
 
+      const previousLastPlayed = target.last_played;
+      const previousPlayedOnOther = target.played_on_other_device;
+
       // Immediately update last_played so UI and sorting reflect it without delay
       setGames((prev) =>
         prev.map((g) =>
@@ -1263,11 +1266,32 @@ export function App() {
         )
       );
 
-      const res = await invoke<string>("launch_game", {
-        gameId: target.id,
-        actionId: actionId || null,
-      });
-      if (res && res.includes(":")) {
+      let res: string | void;
+      try {
+        if (actionId && actionId.startsWith("plugin:")) {
+          res = await pluginRuntime.executePlayAction(actionId, target);
+        } else {
+          res = await invoke<string>("launch_game", {
+            gameId: target.id,
+            actionId: actionId || null,
+          });
+        }
+      } catch (launchErr) {
+        setGames((prev) =>
+          prev.map((g) =>
+            g.id === target.id
+              ? {
+                  ...g,
+                  last_played: previousLastPlayed,
+                  played_on_other_device: previousPlayedOnOther,
+                }
+              : g
+          )
+        );
+        throw launchErr;
+      }
+
+      if (typeof res === "string" && res.includes(":")) {
         setGames((prev) =>
           prev.map((g) =>
             g.id === target.id
@@ -1649,6 +1673,7 @@ export function App() {
       } else {
         setGames((prev) => prev.map((g) => (g.id === savedPrimary.id ? savedPrimary : g)));
       }
+      pluginRuntime.emit("game:updated", savedPrimary);
     } catch (err) {
       console.error("Failed to save game:", err);
     }

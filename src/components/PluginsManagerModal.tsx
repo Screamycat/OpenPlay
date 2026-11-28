@@ -493,6 +493,11 @@ export const PluginsManagerModal: React.FC<PluginsManagerModalProps> = ({
                     <label className="text-xs font-semibold text-zinc-200 block">
                       {setting.label}
                     </label>
+                    {setting.description && (
+                      <p className="text-[11px] text-zinc-400 leading-relaxed">
+                        {setting.description}
+                      </p>
+                    )}
 
                     {setting.type === "boolean" && (
                       <button
@@ -565,6 +570,53 @@ export const PluginsManagerModal: React.FC<PluginsManagerModalProps> = ({
                         }
                         className="w-full px-3 py-1.5 bg-black/40 border border-white/10 rounded-lg text-xs font-mono text-white focus:outline-none theme-accent-focus"
                       />
+                    )}
+
+                    {(setting.type === "file" || setting.type === "directory") && (
+                      <div className="flex items-center space-x-2">
+                        <input
+                          type="text"
+                          placeholder={
+                            setting.placeholder ||
+                            (setting.type === "directory"
+                              ? "Select folder..."
+                              : "Select executable or file...")
+                          }
+                          value={currentVal || ""}
+                          onChange={(e) =>
+                            setConfigForm((prev) => ({
+                              ...prev,
+                              [setting.id]: e.target.value,
+                            }))
+                          }
+                          className="flex-1 min-w-0 px-3 py-1.5 bg-black/40 border border-white/10 rounded-lg text-xs text-white placeholder-zinc-500 focus:outline-none theme-accent-focus font-mono"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const picked =
+                                setting.type === "directory"
+                                  ? await invoke<string | null>("select_directory")
+                                  : await invoke<string | null>("select_file", {
+                                      filter: setting.filter || undefined,
+                                    });
+                              if (picked) {
+                                setConfigForm((prev) => ({
+                                  ...prev,
+                                  [setting.id]: picked,
+                                }));
+                              }
+                            } catch (err) {
+                              console.error("Failed to open picker:", err);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-200 hover:text-white text-xs font-semibold flex items-center space-x-1.5 transition-colors cursor-pointer shrink-0"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5 text-zinc-400" />
+                          <span>Browse</span>
+                        </button>
+                      </div>
                     )}
                   </div>
                 );

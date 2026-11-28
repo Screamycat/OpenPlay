@@ -42,6 +42,7 @@ import {
   Target,
   Flame,
   CircleDot,
+  Puzzle,
 } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { getEffectiveCompletionStatus, shouldPromptBeatenModal } from "../utils/completionStatus";
@@ -50,6 +51,7 @@ import { StoryBeatenModal } from "./StoryBeatenModal";
 import { PlatformIcon } from "./icons/PlatformIcons";
 import { useGamepad } from "../contexts/GamepadContext";
 import { ControllerGlyph } from "./gamepad/ControllerGlyph";
+import { pluginRuntime } from "../utils/pluginRuntime";
 
 export interface GamePlatformBadge {
   id: string;
@@ -676,6 +678,14 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
   // Play Actions / Dual Launch dropdown state
   const [isPlayActionsDropdownOpen, setIsPlayActionsDropdownOpen] = useState(false);
   const playActionsDropdownRef = useRef<HTMLDivElement>(null);
+
+  // Subscribe to plugin runtime changes so dynamic Play Actions update live
+  const [pluginRevision, setPluginRevision] = useState(0);
+  useEffect(() => {
+    return pluginRuntime.subscribeToSlots(() => {
+      setPluginRevision((r) => r + 1);
+    });
+  }, []);
 
   // SteamGridDB Modal state
   const [isSteamGridDBOpen, setIsSteamGridDBOpen] = useState(false);
@@ -2533,19 +2543,27 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                 />
               )}
             </button>
-          ) : activeGame.play_actions && activeGame.play_actions.length > 0 ? (
-            /* 80/20 Split Play Button for Games with Multiple Play Actions */
-            <div className="relative" ref={playActionsDropdownRef}>
-              <div className="w-[220px] h-12 rounded-full flex overflow-hidden shadow-xl play-btn-glow bg-white text-slate-950 font-black">
-                {/* 80% Play Primary Action */}
+          ) : (() => {
+            const pluginPlayActions = pluginRuntime.getPlayActionsForGame(activeGame);
+            const hasUserPlayActions = Boolean(activeGame.play_actions && activeGame.play_actions.length > 0);
+            const hasSplitPlayActions = hasUserPlayActions || pluginPlayActions.length > 0;
+            const userPrimaryAction = activeGame.play_actions?.find((a) => a.is_primary);
+            const pluginPrimaryAction = !userPrimaryAction
+              ? pluginPlayActions.find((a) => a.isPrimary)
+              : undefined;
+
+            if (!hasSplitPlayActions) {
+              return (
+                /* Single Large Play Button when no custom or plugin play actions apply */
                 <button
                   data-gamepad-primary-action="true"
-                  onClick={() => {
-                    const primary = activeGame.play_actions?.find((a) => a.is_primary);
-                    onLaunch(activeGame, primary?.id);
-                  }}
+                  onClick={() => onLaunch(activeGame)}
                   disabled={isLaunching}
-                  className="flex-1 h-full flex items-center justify-center space-x-2 px-3 text-sm tracking-wider uppercase transition-colors hover:bg-zinc-200 cursor-pointer disabled:opacity-50"
+                  className={`w-[200px] h-12 rounded-full flex items-center justify-center space-x-2.5 text-sm font-black tracking-wider uppercase transition-all shadow-xl cursor-pointer ${
+                    isLaunching
+                      ? "bg-white text-slate-950 cursor-wait launching-pulse"
+                      : "bg-white text-slate-950 play-btn-glow"
+                  }`}
                 >
                   {isLaunching ? (
                     <>
@@ -2563,126 +2581,159 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                           customBindings={customBindings}
                           nintendoSwap={nintendoSwap}
                           size="xs"
-                          className="ml-0.5"
+                          className="ml-1"
                         />
                       )}
                     </>
                   )}
                 </button>
+              );
+            }
 
-                {/* 1px Vertical Divider */}
-                <div className="w-px h-6 bg-slate-950/20 self-center" />
-
-                {/* 20% Action Dropdown Toggle */}
-                <button
-                  onClick={() => setIsPlayActionsDropdownOpen(!isPlayActionsDropdownOpen)}
-                  title="Choose launch configuration"
-                  className="w-11 h-full flex items-center justify-center hover:bg-zinc-200 transition-colors cursor-pointer"
-                >
-                  <ChevronDown
-                    className={`w-4 h-4 text-slate-950 transition-transform ${
-                      isPlayActionsDropdownOpen ? "rotate-180" : ""
-                    }`}
-                  />
-                </button>
-              </div>
-
-              {/* Play Actions Dropdown Menu */}
-              {isPlayActionsDropdownOpen && (
-                <div
-                  data-gamepad-zone="popover"
-                  className="absolute bottom-full right-0 mb-3 w-64 theme-panel-surface backdrop-blur-2xl border border-white/10 rounded-2xl shadow-2xl p-2 z-50 text-xs space-y-1 animate-in fade-in slide-in-from-bottom-2 duration-150"
-                >
-                  <div className="px-2.5 py-1 text-[10px] uppercase font-bold tracking-wider text-zinc-500">
-                    Launch Configurations
-                  </div>
-
-                  {/* Standard Launch Option */}
+            return (
+              /* 80/20 Split Play Button for Games with Multiple Play Actions */
+              <div className="relative" ref={playActionsDropdownRef} data-plugin-rev={pluginRevision}>
+                <div className="w-[220px] h-12 rounded-full flex overflow-hidden shadow-xl play-btn-glow bg-white text-slate-950 font-black">
+                  {/* 80% Play Primary Action */}
                   <button
+                    data-gamepad-primary-action="true"
                     onClick={() => {
-                      setIsPlayActionsDropdownOpen(false);
-                      onLaunch(activeGame);
+                      onLaunch(activeGame, userPrimaryAction?.id ?? pluginPrimaryAction?.actionId);
                     }}
-                    className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-left text-zinc-200 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                    disabled={isLaunching}
+                    className="flex-1 h-full flex items-center justify-center space-x-2 px-3 text-sm tracking-wider uppercase transition-colors hover:bg-zinc-200 cursor-pointer disabled:opacity-50"
                   >
-                    <div className="flex items-center space-x-2 truncate pr-2">
-                      <Play className="w-3.5 h-3.5 text-emerald-400 shrink-0 fill-emerald-400" />
-                      <span className="truncate font-semibold">Standard Launch</span>
-                    </div>
+                    {isLaunching ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin text-slate-950" />
+                        <span>LAUNCHING...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-4.5 h-4.5 fill-slate-950 text-slate-950" />
+                        <span>Play</span>
+                        {isControllerActive && (
+                          <ControllerGlyph
+                            action={activeZone === "game-details" ? "confirm" : "launch"}
+                            profile={glyphProfile}
+                            customBindings={customBindings}
+                            nintendoSwap={nintendoSwap}
+                            size="xs"
+                            className="ml-0.5"
+                          />
+                        )}
+                      </>
+                    )}
                   </button>
 
-                  {/* Configured Actions */}
-                  {activeGame.play_actions.map((act) => (
+                  {/* 1px Vertical Divider */}
+                  <div className="w-px h-6 bg-slate-950/20 self-center" />
+
+                  {/* 20% Action Dropdown Toggle */}
+                  <button
+                    onClick={() => setIsPlayActionsDropdownOpen(!isPlayActionsDropdownOpen)}
+                    title="Choose launch configuration"
+                    className="w-11 h-full flex items-center justify-center hover:bg-zinc-200 transition-colors cursor-pointer"
+                  >
+                    <ChevronDown
+                      className={`w-4 h-4 text-slate-950 transition-transform ${
+                        isPlayActionsDropdownOpen ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Play Actions Dropdown Menu */}
+                {isPlayActionsDropdownOpen && (
+                  <div
+                    data-gamepad-zone="popover"
+                    className="absolute bottom-full right-0 mb-3 w-64 theme-panel-surface backdrop-blur-2xl border border-white/10 rounded-2xl shadow-2xl p-2 z-50 text-xs space-y-1 animate-in fade-in slide-in-from-bottom-2 duration-150"
+                  >
+                    <div className="px-2.5 py-1 text-[10px] uppercase font-bold tracking-wider text-zinc-500">
+                      Launch Configurations
+                    </div>
+
+                    {/* Standard Launch Option */}
                     <button
-                      key={act.id}
                       onClick={() => {
                         setIsPlayActionsDropdownOpen(false);
-                        onLaunch(activeGame, act.id);
+                        onLaunch(activeGame);
                       }}
-                      className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-left text-zinc-200 hover:text-white hover:bg-white/10 transition-colors cursor-pointer group"
+                      className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-left text-zinc-200 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
                     >
                       <div className="flex items-center space-x-2 truncate pr-2">
-                        <Play className="w-3.5 h-3.5 theme-accent-text shrink-0 group-hover:fill-[var(--app-accent-color)]" />
-                        <span className="truncate font-semibold">{act.name}</span>
+                        <Play className="w-3.5 h-3.5 text-emerald-400 shrink-0 fill-emerald-400" />
+                        <span className="truncate font-semibold">Standard Launch</span>
                       </div>
-                      {act.is_primary && (
-                        <span className="text-[9px] px-1.5 py-0.5 rounded theme-accent-pill font-mono shrink-0">
-                          Primary
+                      {!userPrimaryAction && !pluginPrimaryAction && (
+                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-white/10 text-zinc-300 font-mono shrink-0">
+                          Default
                         </span>
                       )}
                     </button>
-                  ))}
 
-                  <div className="my-1 border-t border-white/10" />
+                    {/* Configured User Actions */}
+                    {(activeGame.play_actions || []).map((act) => (
+                      <button
+                        key={act.id}
+                        onClick={() => {
+                          setIsPlayActionsDropdownOpen(false);
+                          onLaunch(activeGame, act.id);
+                        }}
+                        className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-left text-zinc-200 hover:text-white hover:bg-white/10 transition-colors cursor-pointer group"
+                      >
+                        <div className="flex items-center space-x-2 truncate pr-2">
+                          <Play className="w-3.5 h-3.5 theme-accent-text shrink-0 group-hover:fill-[var(--app-accent-color)]" />
+                          <span className="truncate font-semibold">{act.name}</span>
+                        </div>
+                        {act.is_primary && (
+                          <span className="text-[9px] px-1.5 py-0.5 rounded theme-accent-pill font-mono shrink-0">
+                            Primary
+                          </span>
+                        )}
+                      </button>
+                    ))}
 
-                  <button
-                    onClick={() => {
-                      setIsPlayActionsDropdownOpen(false);
-                      onOpenEdit(activeGame);
-                    }}
-                    className="w-full flex items-center space-x-2 px-3 py-1.5 rounded-xl text-left text-zinc-400 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer text-[11px]"
-                  >
-                    <Settings className="w-3.5 h-3.5 text-zinc-400" />
-                    <span>Manage Actions...</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          ) : (
-            /* Single Large Play Button when no custom play_actions are configured */
-            <button
-              data-gamepad-primary-action="true"
-              onClick={() => onLaunch(activeGame)}
-              disabled={isLaunching}
-              className={`w-[200px] h-12 rounded-full flex items-center justify-center space-x-2.5 text-sm font-black tracking-wider uppercase transition-all shadow-xl cursor-pointer ${
-                isLaunching
-                  ? "bg-white text-slate-950 cursor-wait launching-pulse"
-                  : "bg-white text-slate-950 play-btn-glow"
-              }`}
-            >
-              {isLaunching ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin text-slate-950" />
-                  <span>LAUNCHING...</span>
-                </>
-              ) : (
-                <>
-                  <Play className="w-4.5 h-4.5 fill-slate-950 text-slate-950" />
-                  <span>Play</span>
-                  {isControllerActive && (
-                    <ControllerGlyph
-                      action={activeZone === "game-details" ? "confirm" : "launch"}
-                      profile={glyphProfile}
-                      customBindings={customBindings}
-                      nintendoSwap={nintendoSwap}
-                      size="xs"
-                      className="ml-1"
-                    />
-                  )}
-                </>
-              )}
-            </button>
-          )}
+                    {/* Dynamic Plugin Actions */}
+                    {pluginPlayActions.map((pact) => (
+                      <button
+                        key={pact.actionId}
+                        title={pact.description || pact.name}
+                        onClick={() => {
+                          setIsPlayActionsDropdownOpen(false);
+                          onLaunch(activeGame, pact.actionId);
+                        }}
+                        className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-left text-zinc-200 hover:text-white hover:bg-white/10 transition-colors cursor-pointer group"
+                      >
+                        <div className="flex items-center space-x-2 truncate pr-2">
+                          <Puzzle className="w-3.5 h-3.5 theme-accent-text shrink-0" />
+                          <span className="truncate font-semibold">{pact.name}</span>
+                        </div>
+                        {pluginPrimaryAction?.actionId === pact.actionId && (
+                          <span className="text-[9px] px-1.5 py-0.5 rounded theme-accent-pill font-mono shrink-0">
+                            Primary
+                          </span>
+                        )}
+                      </button>
+                    ))}
+
+                    <div className="my-1 border-t border-white/10" />
+
+                    <button
+                      onClick={() => {
+                        setIsPlayActionsDropdownOpen(false);
+                        onOpenEdit(activeGame);
+                      }}
+                      className="w-full flex items-center space-x-2 px-3 py-1.5 rounded-xl text-left text-zinc-400 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer text-[11px]"
+                    >
+                      <Settings className="w-3.5 h-3.5 text-zinc-400" />
+                      <span>Manage Actions...</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
 

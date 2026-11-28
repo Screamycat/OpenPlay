@@ -34,6 +34,30 @@ impl LauncherEventSink {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct GameLaunchContext {
+    pub game_id: String,
+    pub title: String,
+    pub source: String,
+    pub source_id: Option<String>,
+    pub executable_path: Option<String>,
+    pub install_directory: Option<String>,
+    pub launch_arguments: Option<String>,
+    pub emulator_id: Option<String>,
+    pub emulator_name: Option<String>,
+    pub emulator_type: Option<String>,
+    pub resolved_emulator_command: Option<String>,
+    pub resolved_emulator_exe: Option<String>,
+    pub resolved_emulator_args: Vec<String>,
+    pub core_name: Option<String>,
+    pub is_flatpak: bool,
+    pub is_installed: bool,
+    pub cover_image: Option<String>,
+    pub background_image: Option<String>,
+    pub logo_image: Option<String>,
+    pub icon_image: Option<String>,
+}
+
 pub struct RunningGameInfo {
     pub game_id: String,
     pub pids: Vec<u32>,
@@ -1647,6 +1671,326 @@ impl GameLauncher {
                     if let Some(info) = map.get_mut(&gid) {
                         info.pids = active_pids;
                     }
+                }
+            }
+
+            unregister_running_game(&gid);
+            let elapsed = start_time.elapsed().as_secs();
+            let end_str = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+            finalize_game_session(Some(&sink_clone), Some(&db_clone), &gid, elapsed, &end_str);
+        });
+
+        Ok(now_str)
+    }
+
+    /// Resolves read-only launch metadata for a game, including emulator/console resolution
+    /// when `source == "Emulation"`. Exposed to authorized plugins so they never duplicate
+    /// OpenPlay's emulator resolution logic.
+    pub fn resolve_game_launch_context(
+        db: &Database,
+        game_id: &str,
+    ) -> Result<GameLaunchContext, String> {
+        let game = db
+            .get_game_by_id(game_id)?
+            .ok_or_else(|| "Game not found".to_string())?;
+
+        let mut ctx = GameLaunchContext {
+            game_id: game.id.clone(),
+            title: game.title.clone(),
+            source: game.source.clone(),
+            source_id: game.source_id.clone(),
+            executable_path: game.executable_path.clone(),
+            install_directory: game.install_directory.clone(),
+            launch_arguments: game.launch_arguments.clone(),
+            emulator_id: game.emulator_id.clone(),
+            emulator_name: None,
+            emulator_type: None,
+            resolved_emulator_command: None,
+            resolved_emulator_exe: None,
+            resolved_emulator_args: Vec::new(),
+            core_name: None,
+            is_flatpak: false,
+            is_installed: game.is_installed,
+            cover_image: game.cover_image.clone(),
+            background_image: game.background_image.clone(),
+            logo_image: game.logo_image.clone(),
+            icon_image: game.icon_image.clone(),
+        };
+
+        if game.source.eq_ignore_ascii_case("emulation") {
+            let configured_consoles = db.get_configured_consoles().unwrap_or_default();
+            let configured = game
+                .emulator_id
+                .as_ref()
+                .and_then(|eid| configured_consoles.iter().find(|c| &c.id == eid).cloned());
+
+            let resolved = if let Some(conf) = configured {
+                Some((
+                    conf.executable_path,
+                    conf.arguments_template,
+                    conf.emulator_name,
+                    conf.emulator_type,
+                    conf.core_name,
+                ))
+            } else {
+                let profiles = db.get_emulator_profiles().unwrap_or_default();
+                let profile = game
+                    .emulator_id
+                    .as_ref()
+                    .and_then(|eid| profiles.iter().find(|p| &p.id == eid).cloned())
+                    .or_else(|| profiles.iter().find(|p| p.is_installed).cloned())
+                    .or_else(|| profiles.first().cloned());
+                profile.map(|p| {
+                    (
+                        p.executable_path,
+                        p.arguments_template,
+                        p.name,
+                        p.emulator_type,
+                        p.selected_core,
+                    )
+                })
+            };
+
+            if let Some((raw_exe, mut args_template, emu_name, emu_type, core_opt)) = resolved {
+                ctx.emulator_name = Some(emu_name);
+                ctx.emulator_type = Some(emu_type);
+                ctx.core_name = core_opt.clone();
+
+                if !raw_exe.trim().is_empty() {
+                    let effective_cmd =
+                        crate::emulator::EmulatorService::resolve_emulator_target(&raw_exe).command;
+                    let is_flatpak_cmd = effective_cmd.to_lowercase().contains("flatpak");
+                    ctx.resolved_emulator_command = Some(effective_cmd.clone());
+                    ctx.is_flatpak = is_flatpak_cmd;
+
+                    if let Some(ref core) = core_opt {
+                        let trimmed_core = core.trim();
+                        if !trimmed_core.is_empty() {
+                            if let Some(resolved_core) =
+                                crate::emulator::EmulatorService::resolve_retroarch_core_path(
+                                    &effective_cmd,
+                                    trimmed_core,
+                                )
+                            {
+                                let mut resolved_str = resolved_core.to_string_lossy().to_string();
+                                if is_flatpak_cmd {
+                                    if let Some(idx) = resolved_str.find("/current/active/files/") {
+                                        resolved_str = format!(
+                                            "/app/{}",
+                                            &resolved_str[idx + "/current/active/files/".len()..]
+                                        );
+                                    }
+                                }
+                                args_template = args_template
+                                    .replace("cores/{core}", &resolved_str)
+                                    .replace("cores\\{core}", &resolved_str)
+                                    .replace("{core}", &resolved_str);
+                            } else {
+                                args_template = args_template.replace("{core}", trimmed_core);
+                            }
+                        }
+                    }
+
+                    if let Some(ref rom_path) = game.executable_path {
+                        args_template = args_template.replace("{rom_path}", rom_path);
+                    }
+                    if let Some(ref custom_args) = game.launch_arguments {
+                        if !custom_args.trim().is_empty() {
+                            args_template = format!("{} {}", args_template, custom_args.trim());
+                        }
+                    }
+
+                    if let Some((exe_path_buf, mut cmd_args)) =
+                        resolve_executable_command(&effective_cmd)
+                    {
+                        let mut template_parts = split_cli_arguments(&args_template);
+                        cmd_args.append(&mut template_parts);
+                        if extract_flatpak_app_id(&exe_path_buf, &cmd_args).is_some() {
+                            ctx.is_flatpak = true;
+                        }
+                        ctx.resolved_emulator_exe =
+                            Some(exe_path_buf.to_string_lossy().to_string());
+                        ctx.resolved_emulator_args = cmd_args;
+                    }
+                }
+            }
+        }
+
+        Ok(ctx)
+    }
+
+    /// Launches a game via an explicit executable + exact argument vector (no whitespace splitting).
+    /// Tracks the spawned process directly for accurate playtime and cloud-save-on-exit handling
+    /// without falsely matching unrelated background daemons that share the same binary name.
+    pub fn launch_custom_command(
+        sink: LauncherEventSink,
+        db: Arc<Database>,
+        game_id: String,
+        executable_path: String,
+        args: Vec<String>,
+        working_directory: Option<String>,
+        env: HashMap<String, String>,
+    ) -> Result<String, String> {
+        let game = db
+            .get_game_by_id(&game_id)?
+            .ok_or_else(|| "Game not found".to_string())?;
+
+        if !game.is_installed {
+            return Err("Cannot launch an uninstalled game.".to_string());
+        }
+
+        let trimmed_target = executable_path.trim();
+        if trimmed_target.is_empty() || trimmed_target == r"\\" || trimmed_target == "//" {
+            return Err("Executable path is empty or invalid.".to_string());
+        }
+
+        let (exe_path_buf, mut full_args) = resolve_executable_command(trimmed_target)
+            .ok_or_else(|| format!("Executable not found at '{}'.", trimmed_target))?;
+        full_args.extend(args);
+
+        let work_dir = working_directory
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_dir())
+            .or_else(|| {
+                exe_path_buf
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+                    .map(|p| p.to_path_buf())
+            });
+
+        #[cfg(target_os = "linux")]
+        let (mut cmd, prefix_path_opt, runner_path_opt) = {
+            let is_windows_exe = exe_path_buf
+                .extension()
+                .map(|e| e.to_string_lossy().eq_ignore_ascii_case("exe"))
+                .unwrap_or(false);
+
+            if is_windows_exe {
+                let config = db.get_app_config().unwrap_or_default();
+                let runner = RunnerManager::resolve_runner(
+                    config.linux_preferred_runner_id.as_deref(),
+                    config.linux_custom_runner_path.as_deref(),
+                )
+                .ok_or_else(|| "No Proton or Wine runner found on system.".to_string())?;
+
+                let prefix_dir = LinuxWineEngine::get_game_prefix_dir(&game_id);
+                let enable_gamemode = config.enable_gamemode.unwrap_or(true);
+                let enable_mangohud = config.enable_mangohud.unwrap_or(false);
+
+                let c = LinuxWineEngine::build_execution_command(
+                    &exe_path_buf,
+                    work_dir.as_deref(),
+                    &full_args,
+                    &prefix_dir,
+                    &runner,
+                    enable_gamemode,
+                    enable_mangohud,
+                    &env,
+                )?;
+                (
+                    c,
+                    Some(prefix_dir.to_string_lossy().to_string()),
+                    Some(runner.path.clone()),
+                )
+            } else {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Ok(meta) = fs::metadata(&exe_path_buf) {
+                        let mut perms = meta.permissions();
+                        let mode = perms.mode();
+                        if mode & 0o111 == 0 {
+                            perms.set_mode(mode | 0o755);
+                            let _ = fs::set_permissions(&exe_path_buf, perms);
+                        }
+                    }
+                }
+                let mut c = Command::new(&exe_path_buf);
+                if let Some(ref dir) = work_dir {
+                    c.current_dir(dir);
+                }
+                if !full_args.is_empty() {
+                    c.args(&full_args);
+                }
+                for (k, v) in &env {
+                    c.env(k, v);
+                }
+                (c, None, None)
+            }
+        };
+
+        #[cfg(not(target_os = "linux"))]
+        let (mut cmd, prefix_path_opt, runner_path_opt) = {
+            let mut c = Command::new(&exe_path_buf);
+            if let Some(ref dir) = work_dir {
+                c.current_dir(dir);
+            }
+            if !full_args.is_empty() {
+                c.args(&full_args);
+            }
+            for (k, v) in &env {
+                c.env(k, v);
+            }
+            (c, None::<String>, None::<String>)
+        };
+
+        let now_str = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+        let start_time = Instant::now();
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to execute '{}': {}", trimmed_target, e))?;
+
+        let child_pid = child.id();
+
+        let _ = db.update_playtime(&game_id, 0, &now_str);
+        sink.emit(
+            "game-launched",
+            &serde_json::json!({ "id": &game_id, "last_played": &now_str }),
+        );
+
+        {
+            let mut map = running_games_map().lock().unwrap();
+            map.insert(
+                game_id.clone(),
+                RunningGameInfo {
+                    game_id: game_id.clone(),
+                    pids: vec![child_pid],
+                    candidate_exes: Vec::new(),
+                    install_directory: None,
+                    prefix_path: prefix_path_opt,
+                    runner_path: runner_path_opt,
+                    flatpak_app_id: None,
+                    start_time,
+                },
+            );
+        }
+        sink.emit("game-running", &serde_json::json!({ "id": &game_id }));
+
+        let sink_clone = sink.clone();
+        let db_clone = db.clone();
+        let gid = game_id.clone();
+
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                {
+                    let map = running_games_map().lock().unwrap();
+                    if !map.contains_key(&gid) {
+                        return;
+                    }
+                }
+
+                let child_exited = match child.try_wait() {
+                    Ok(Some(_)) => true,
+                    Ok(None) => false,
+                    Err(_) => true,
+                };
+
+                if child_exited {
+                    break;
                 }
             }
 

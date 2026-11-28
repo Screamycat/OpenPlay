@@ -11,9 +11,12 @@ Welcome to the central tracking document for **OpenPlay**. Use this document to 
 ## 🚀 Features to Add
 
 ### 🔴 High Priority / Next Up
+- [ ] **FUSE Box support**: Add Fusebox support so that emu games can be launched with multiplayer.
+- [ ] **Steam shortcuts support**: Add the support to export any non steam game into a steam shortcut, still with full tracking.
 
 ### 🟡 Medium Priority / Future Enhancements
 - [ ] **Android Support**: An android apk, to view all data on mobile.
+- [ ] **Friend achivments**: Be able to view live dates from friends aquireing achivements, from steam and retroachivements.
 
 ### 🟢 Backlog & Wishlist
 
