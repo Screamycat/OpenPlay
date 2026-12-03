@@ -651,9 +651,26 @@ pub async fn handle_rpc_call(
             let source = get_str_param(&params, &["source"]);
             let title = get_str_param(&params, &["title", "gameTitle", "game_title"]);
             let asset_type = get_str_param(&params, &["assetType", "asset_type"]).unwrap_or_else(|| "grid".to_string());
-            let game_id = SteamGridDBClient::resolve_game_id(&key, source.as_deref(), appid.as_deref(), title.as_deref()).await?;
+            let direct_game_id = params
+                .get("sgdbGameId")
+                .or_else(|| params.get("sgdb_game_id"))
+                .and_then(|v| v.as_u64());
+            let game_id = match direct_game_id {
+                Some(id) if id > 0 => id,
+                _ => SteamGridDBClient::resolve_game_id(&key, source.as_deref(), appid.as_deref(), title.as_deref()).await?,
+            };
             let assets = SteamGridDBClient::fetch_assets(&key, game_id, &asset_type, nsfw).await?;
             Ok(serde_json::to_value(assets).map_err(|e| e.to_string())?)
+        }
+        "search_steamgriddb_games" => {
+            let key = db.get_setting("steamgriddb_key")?
+                .ok_or_else(|| "Please configure your SteamGridDB API key in Settings -> APIs & Services".to_string())?;
+            if key.trim().is_empty() {
+                return Err("SteamGridDB API key is empty. Configure it in Settings -> APIs & Services.".to_string());
+            }
+            let title = get_str_param(&params, &["title", "query", "gameTitle", "game_title"]).unwrap_or_default();
+            let matches = SteamGridDBClient::search_games(&key, &title).await?;
+            Ok(serde_json::to_value(matches).map_err(|e| e.to_string())?)
         }
         "save_steamgriddb_key" => {
             let key = get_str_param(&params, &["key", "apiKey", "api_key"]).unwrap_or_default();

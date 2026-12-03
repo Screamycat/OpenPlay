@@ -1,3 +1,4 @@
+use chrono::Datelike;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -13,6 +14,13 @@ pub struct SteamGridDBAsset {
     pub mime: String,
     pub is_animated: bool,
     pub author: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SteamGridDBGameMatch {
+    pub id: u64,
+    pub name: String,
+    pub release_year: Option<i32>,
 }
 
 pub struct SteamGridDBClient;
@@ -49,6 +57,74 @@ fn normalize_compare(s: &str) -> String {
         .to_lowercase()
 }
 
+fn parse_direct_sgdb_game_id(input: &str) -> Option<u64> {
+    let trimmed = input.trim();
+    if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
+        return trimmed.parse::<u64>().ok();
+    }
+    if let Some(pos) = trimmed.to_lowercase().find("steamgriddb.com/game/") {
+        let rest = &trimmed[pos + "steamgriddb.com/game/".len()..];
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !digits.is_empty() {
+            return digits.parse::<u64>().ok();
+        }
+    }
+    None
+}
+
+fn extract_year_hint(title: &str) -> (String, Option<i32>) {
+    let trimmed = title.trim();
+    if trimmed.ends_with(')') {
+        if let Some(open_idx) = trimmed.rfind('(') {
+            let inner = trimmed[open_idx + 1..trimmed.len() - 1].trim();
+            if inner.len() == 4 && inner.chars().all(|c| c.is_ascii_digit()) {
+                if let Ok(year) = inner.parse::<i32>() {
+                    if (1970..=2100).contains(&year) {
+                        let base = trimmed[..open_idx].trim().to_string();
+                        if !base.is_empty() {
+                            return (base, Some(year));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (trimmed.to_string(), None)
+}
+
+fn strip_edition_suffix(title: &str) -> Option<String> {
+    let (base, suffix) = title.split_once(':')?;
+    let suffix_lower = suffix.trim().to_lowercase();
+    let edition_keywords = [
+        "edition",
+        "goty",
+        "game of the year",
+        "director's cut",
+        "directors cut",
+        "remastered",
+        "complete",
+        "definitive",
+        "deluxe",
+        "ultimate",
+        "celebration",
+        "collector",
+    ];
+    if edition_keywords.iter().any(|kw| suffix_lower.contains(kw)) {
+        let trimmed_base = base.trim();
+        if trimmed_base.len() >= 3 && trimmed_base != title {
+            return Some(trimmed_base.to_string());
+        }
+    }
+    None
+}
+
+fn release_year_from_unix(ts: i64) -> Option<i32> {
+    if ts == 0 {
+        return None;
+    }
+    chrono::DateTime::from_timestamp(ts, 0).map(|dt| dt.year())
+}
+
 impl SteamGridDBClient {
     /// Resolves Steam App ID to SteamGridDB game ID
     pub async fn get_game_id(api_key: &str, steam_appid: &str) -> Result<u64, String> {
@@ -77,36 +153,78 @@ impl SteamGridDBClient {
         Ok(id)
     }
 
-    /// Searches SteamGridDB by game title (used for Epic Games, Manual games, or custom search queries)
-    pub async fn search_game_id_by_title(api_key: &str, title: &str) -> Result<u64, String> {
-        let clean = sanitize_title_for_search(title);
-        if clean.is_empty() {
+    /// Searches SteamGridDB for matching games by title, optional (YYYY) year hint, or direct SGDB ID/URL.
+    pub async fn search_games(api_key: &str, title: &str) -> Result<Vec<SteamGridDBGameMatch>, String> {
+        let raw_trimmed = title.trim();
+        if raw_trimmed.is_empty() {
             return Err("Game title is empty; cannot search SteamGridDB".to_string());
         }
 
         let client = crate::http::client();
 
-        // Build candidate search queries: full clean title first, then base title before ':' if edition suffix exists
-        let mut candidates = vec![clean.clone()];
-        if let Some((base, _)) = clean.split_once(':') {
-            let trimmed_base = base.trim();
-            if trimmed_base.len() >= 3 && trimmed_base != clean {
-                candidates.push(trimmed_base.to_string());
+        // 0. Direct SteamGridDB game ID or URL (e.g. "5254321" or "https://www.steamgriddb.com/game/5254321")
+        if let Some(direct_id) = parse_direct_sgdb_game_id(raw_trimmed) {
+            let url = format!("https://www.steamgriddb.com/api/v2/games/id/{}", direct_id);
+            if let Ok(resp) = client
+                .get(&url)
+                .header("Authorization", format!("Bearer {}", api_key))
+                .header("User-Agent", "OpenPlay/0.1.0")
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(json) = resp.json::<Value>().await {
+                        if let Some(data) = json.get("data") {
+                            let name = data
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("SteamGridDB Game")
+                                .to_string();
+                            let release_year = data
+                                .get("release_date")
+                                .and_then(|v| v.as_i64())
+                                .and_then(release_year_from_unix);
+                            return Ok(vec![SteamGridDBGameMatch {
+                                id: direct_id,
+                                name,
+                                release_year,
+                            }]);
+                        }
+                    }
+                }
             }
+            return Ok(vec![SteamGridDBGameMatch {
+                id: direct_id,
+                name: format!("Game #{}", direct_id),
+                release_year: None,
+            }]);
         }
-        // Also try replacing ':' with space if present
+
+        let sanitized = sanitize_title_for_search(raw_trimmed);
+        let (clean, year_hint) = extract_year_hint(&sanitized);
+        if clean.is_empty() {
+            return Err("Game title is empty; cannot search SteamGridDB".to_string());
+        }
+
+        // Build candidate search queries without stripping real game subtitles after ':'
+        let mut candidates = vec![clean.clone()];
         if clean.contains(':') {
             let no_colon = clean.replace(':', " ").split_whitespace().collect::<Vec<&str>>().join(" ");
             if !candidates.contains(&no_colon) {
-                candidates.insert(1, no_colon);
+                candidates.push(no_colon);
+            }
+        }
+        if let Some(base_without_edition) = strip_edition_suffix(&clean) {
+            if !candidates.contains(&base_without_edition) {
+                candidates.push(base_without_edition);
             }
         }
 
         let target_norm = normalize_compare(&clean);
-        let base_norm = clean
-            .split_once(':')
-            .map(|(b, _)| normalize_compare(b))
-            .unwrap_or_else(|| target_norm.clone());
+        let edition_base_norm = strip_edition_suffix(&clean).map(|b| normalize_compare(&b));
+
+        let mut collected: Vec<SteamGridDBGameMatch> = Vec::new();
+        let mut seen_ids = std::collections::HashSet::new();
 
         for term in candidates {
             let encoded = percent_encode_path_segment(&term);
@@ -130,42 +248,81 @@ impl SteamGridDBClient {
 
             let json: Value = resp.json().await.map_err(|e| e.to_string())?;
             if let Some(arr) = json.get("data").and_then(|d| d.as_array()) {
-                if arr.is_empty() {
-                    continue;
-                }
-
-                // 1. Exact normalized match on full title
-                if let Some(exact) = arr.iter().find(|item| {
-                    item.get("name")
-                        .and_then(|v| v.as_str())
-                        .map(|n| normalize_compare(n) == target_norm)
-                        .unwrap_or(false)
-                }) {
-                    if let Some(id) = exact.get("id").and_then(|v| v.as_u64()) {
-                        return Ok(id);
+                for item in arr {
+                    let Some(id) = item.get("id").and_then(|v| v.as_u64()) else {
+                        continue;
+                    };
+                    if !seen_ids.insert(id) {
+                        continue;
                     }
-                }
-
-                // 2. Exact normalized match on base title (strips edition suffixes like ": Celebration Edition")
-                if let Some(base_match) = arr.iter().find(|item| {
-                    item.get("name")
+                    let name = item
+                        .get("name")
                         .and_then(|v| v.as_str())
-                        .map(|n| normalize_compare(n) == base_norm)
-                        .unwrap_or(false)
-                }) {
-                    if let Some(id) = base_match.get("id").and_then(|v| v.as_u64()) {
-                        return Ok(id);
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if name.is_empty() {
+                        continue;
                     }
+                    let release_year = item
+                        .get("release_date")
+                        .and_then(|v| v.as_i64())
+                        .and_then(release_year_from_unix);
+                    collected.push(SteamGridDBGameMatch {
+                        id,
+                        name,
+                        release_year,
+                    });
                 }
+            }
 
-                // 3. Best top autocomplete match
-                if let Some(first_id) = arr[0].get("id").and_then(|v| v.as_u64()) {
-                    return Ok(first_id);
-                }
+            // Once our primary query returns results, no need to broaden to fallback queries
+            if !collected.is_empty() {
+                break;
             }
         }
 
-        Err(format!("No matching game found on SteamGridDB for '{}'", clean))
+        if collected.is_empty() {
+            return Err(format!("No matching game found on SteamGridDB for '{}'", clean));
+        }
+
+        // Rank results: exact title + matching year first, then exact title, then edition base, then year match, preserving order
+        let score_match = |m: &SteamGridDBGameMatch| -> i32 {
+            let n = normalize_compare(&m.name);
+            let exact_title = n == target_norm;
+            let edition_title = edition_base_norm.as_deref() == Some(n.as_str());
+            let year_matches = year_hint.is_some() && m.release_year == year_hint;
+            let year_in_name = year_hint
+                .map(|y| m.name.contains(&y.to_string()))
+                .unwrap_or(false);
+
+            let mut s = 0;
+            if exact_title {
+                s += 100;
+            } else if edition_title {
+                s += 60;
+            }
+            if year_matches || year_in_name {
+                s += 80;
+            }
+            s
+        };
+
+        let mut indexed: Vec<(usize, SteamGridDBGameMatch)> = collected.into_iter().enumerate().collect();
+        indexed.sort_by(|(ia, a), (ib, b)| {
+            score_match(b).cmp(&score_match(a)).then_with(|| ia.cmp(ib))
+        });
+
+        Ok(indexed.into_iter().map(|(_, m)| m).take(10).collect())
+    }
+
+    /// Searches SteamGridDB by game title (used for Epic Games, Manual games, or custom search queries)
+    pub async fn search_game_id_by_title(api_key: &str, title: &str) -> Result<u64, String> {
+        let matches = Self::search_games(api_key, title).await?;
+        matches
+            .first()
+            .map(|m| m.id)
+            .ok_or_else(|| format!("No matching game found on SteamGridDB for '{}'", title))
     }
 
     /// Resolves SteamGridDB game ID intelligently across Steam, Epic Games, Manual games, or custom search

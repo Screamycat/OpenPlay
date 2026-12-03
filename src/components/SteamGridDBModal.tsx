@@ -26,6 +26,12 @@ interface SteamGridDBAsset {
   author?: string;
 }
 
+interface SteamGridDBGameMatch {
+  id: number;
+  name: string;
+  release_year?: number | null;
+}
+
 interface SteamGridDBModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -58,10 +64,14 @@ export const SteamGridDBModal: React.FC<SteamGridDBModalProps> = ({
   const [applyingUrl, setApplyingUrl] = useState<string | null>(null);
   const [recentlyAppliedUrl, setRecentlyAppliedUrl] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState(game.title);
+  const [gameMatches, setGameMatches] = useState<SteamGridDBGameMatch[]>([]);
+  const [selectedGameId, setSelectedGameId] = useState<number | null>(null);
 
   // Sync searchQuery when game changes
   useEffect(() => {
     setSearchQuery(game.title);
+    setGameMatches([]);
+    setSelectedGameId(null);
   }, [game.id, game.title]);
 
   // Check if API key exists on mount
@@ -82,20 +92,41 @@ export const SteamGridDBModal: React.FC<SteamGridDBModalProps> = ({
   // Fetch assets whenever assetType or game changes and API key is present
   useEffect(() => {
     if (!isOpen || !hasApiKey) return;
-    loadAssets(assetType, searchQuery);
+    loadAssets(assetType, searchQuery, selectedGameId ?? undefined);
   }, [isOpen, hasApiKey, assetType, game.id]);
 
-  const loadAssets = async (type: string, customTitle?: string) => {
+  const loadAssets = async (type: string, customTitle?: string, explicitGameId?: number) => {
     const effectiveTitle = (customTitle ?? searchQuery).trim() || game.title;
     const isDefaultTitle = effectiveTitle.toLowerCase() === game.title.trim().toLowerCase();
     try {
       setIsLoading(true);
       setErrorMsg(null);
+
+      let resolvedSgdbId = explicitGameId;
+      if (!resolvedSgdbId) {
+        try {
+          const matches = await invoke<SteamGridDBGameMatch[]>("search_steamgriddb_games", {
+            title: effectiveTitle,
+          });
+          setGameMatches(matches);
+          if (matches.length > 0) {
+            resolvedSgdbId = matches[0].id;
+            setSelectedGameId(matches[0].id);
+          } else {
+            setSelectedGameId(null);
+          }
+        } catch {
+          setGameMatches([]);
+          setSelectedGameId(null);
+        }
+      }
+
       const res = await invoke<SteamGridDBAsset[]>("search_steamgriddb", {
-        appid: isDefaultTitle ? game.source_id || "" : "",
-        source: isDefaultTitle ? game.source : "Custom",
+        appid: isDefaultTitle && !resolvedSgdbId ? game.source_id || "" : "",
+        source: isDefaultTitle && !resolvedSgdbId ? game.source : "Custom",
         title: effectiveTitle,
         assetType: type,
+        sgdbGameId: resolvedSgdbId ?? null,
       });
       setAssets(res);
     } catch (err: any) {
@@ -344,6 +375,7 @@ export const SteamGridDBModal: React.FC<SteamGridDBModalProps> = ({
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
+                    setSelectedGameId(null);
                     loadAssets(assetType, searchQuery);
                   }}
                   className="relative w-48 sm:w-56"
@@ -371,6 +403,33 @@ export const SteamGridDBModal: React.FC<SteamGridDBModalProps> = ({
                 </button>
               </div>
             </div>
+
+            {/* Multiple Game Matches Selector (only shown when > 1 match exists) */}
+            {gameMatches.length > 1 && (
+              <div className="px-6 py-2 border-b border-white/10 bg-black/15 flex items-center gap-1.5 overflow-x-auto shrink-0">
+                {gameMatches.map((m) => {
+                  const isSelected = selectedGameId === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedGameId(m.id);
+                        loadAssets(assetType, searchQuery, m.id);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap transition-all cursor-pointer border shrink-0 ${
+                        isSelected
+                          ? "theme-accent-subtle-bg theme-accent-subtle-border text-white font-semibold"
+                          : "bg-white/[0.04] border-white/10 text-slate-400 hover:text-slate-200 hover:bg-white/[0.08]"
+                      }`}
+                    >
+                      {m.name}
+                      {m.release_year ? ` (${m.release_year})` : ""}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {/* Assets Grid Content */}
             <div className="flex-1 overflow-y-auto p-6">

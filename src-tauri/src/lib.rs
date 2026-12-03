@@ -20,7 +20,7 @@ use gamepad::{FsDirectoryListing, FsRootEntry, NativeGamepadSnapshot};
 use launcher::GameLauncher;
 use metadata::hltb::{HltbData, HltbFetcher};
 use metadata::steam::{SteamMetadataFetcher, SteamNewsItem};
-use metadata::steamgriddb::{SteamGridDBAsset, SteamGridDBClient};
+use metadata::steamgriddb::{SteamGridDBAsset, SteamGridDBClient, SteamGridDBGameMatch};
 use metadata::epic::EpicMetadataFetcher;
 use metadata::retroachievements::RetroAchievementsClient;
 use metadata::scores::ScoreEnrichmentEngine;
@@ -2922,6 +2922,7 @@ async fn search_steamgriddb(
     source: Option<String>,
     title: Option<String>,
     asset_type: String,
+    sgdb_game_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Vec<SteamGridDBAsset>, String> {
     let key = state.db.get_setting("steamgriddb_key")?
@@ -2934,14 +2935,34 @@ async fn search_steamgriddb(
     let config = state.db.get_app_config().unwrap_or_default();
     let nsfw = config.steamgriddb_nsfw.unwrap_or(false);
 
-    let game_id = SteamGridDBClient::resolve_game_id(
-        &key,
-        source.as_deref(),
-        appid.as_deref(),
-        title.as_deref(),
-    )
-    .await?;
+    let game_id = match sgdb_game_id {
+        Some(id) if id > 0 => id,
+        _ => {
+            SteamGridDBClient::resolve_game_id(
+                &key,
+                source.as_deref(),
+                appid.as_deref(),
+                title.as_deref(),
+            )
+            .await?
+        }
+    };
     SteamGridDBClient::fetch_assets(&key, game_id, &asset_type, nsfw).await
+}
+
+#[tauri::command]
+async fn search_steamgriddb_games(
+    title: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<SteamGridDBGameMatch>, String> {
+    let key = state.db.get_setting("steamgriddb_key")?
+        .ok_or_else(|| "Please configure your SteamGridDB API key in Settings -> APIs & Services".to_string())?;
+
+    if key.trim().is_empty() {
+        return Err("SteamGridDB API key is empty. Configure it in Settings -> APIs & Services.".to_string());
+    }
+
+    SteamGridDBClient::search_games(&key, &title).await
 }
 
 #[tauri::command]
@@ -7275,6 +7296,7 @@ pub fn run() {
             get_store_trailers,
             get_game_hltb,
             search_steamgriddb,
+            search_steamgriddb_games,
             save_steamgriddb_key,
             get_steamgriddb_key,
             save_igdb_keys,
