@@ -224,14 +224,14 @@ export const SteamGridDBModal: React.FC<SteamGridDBModalProps> = ({
   const getGridColsClass = () => {
     switch (assetType) {
       case "heroes":
-        return "grid-cols-1 sm:grid-cols-2 gap-4";
+        return "grid-cols-1 sm:grid-cols-2 gap-2.5 lg:gap-4";
       case "logos":
-        return "grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4";
+        return "grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 lg:gap-4";
       case "icons":
-        return "grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3";
+        return "grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-2 lg:gap-3";
       case "grids":
       default:
-        return "grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5";
+        return "grid-cols-3 sm:grid-cols-4 md:grid-cols-4 lg:grid-cols-5 gap-2.5 lg:gap-3.5";
     }
   };
 
@@ -239,22 +239,22 @@ export const SteamGridDBModal: React.FC<SteamGridDBModalProps> = ({
     <div
       onClick={onClose}
       data-theme-part="steamgriddb-modal"
-      className="fixed inset-0 z-50 theme-modal-backdrop flex items-center justify-center p-4 animate-in fade-in duration-150"
+      className="fixed inset-0 z-50 theme-modal-backdrop flex items-center justify-center p-2 lg:p-4 animate-in fade-in duration-150"
     >
       <div
         onClick={(e) => e.stopPropagation()}
         data-theme-part="modal-container"
         data-gamepad-zone="modal"
-        className="theme-modal-container rounded-2xl w-full max-w-5xl h-[720px] flex flex-col overflow-hidden"
+        className="theme-modal-container rounded-2xl w-full max-w-5xl h-[94vh] max-h-[94vh] lg:h-[720px] lg:max-h-[90vh] flex flex-col overflow-hidden"
       >
         {/* Modal Header */}
-        <div className="h-14 px-6 theme-modal-header shrink-0">
-          <div className="flex items-center space-x-2.5">
-            <Sparkles className="w-5 h-5 theme-accent-text" />
-            <div>
-              <h2 className="text-sm font-bold text-slate-100 flex items-center space-x-2">
-                <span>SteamGridDB Artwork</span>
-                <span className="text-slate-400 font-normal">· {game.title}</span>
+        <div className="h-11 px-4 lg:h-14 lg:px-6 theme-modal-header shrink-0">
+          <div className="flex items-center space-x-2 lg:space-x-2.5 min-w-0">
+            <Sparkles className="w-4 h-4 lg:w-5 lg:h-5 theme-accent-text shrink-0" />
+            <div className="min-w-0">
+              <h2 className="text-xs lg:text-sm font-bold text-slate-100 flex items-center space-x-1.5 lg:space-x-2 truncate">
+                <span className="shrink-0">SteamGridDB Artwork</span>
+                <span className="text-slate-400 font-normal truncate">· {game.title}</span>
               </h2>
             </div>
           </div>
@@ -262,21 +262,21 @@ export const SteamGridDBModal: React.FC<SteamGridDBModalProps> = ({
           <button
             onClick={onClose}
             data-gamepad-close="true"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-[#1a1f2e] transition-colors cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-[#1a1f2e] transition-colors cursor-pointer shrink-0"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4 lg:w-5 lg:h-5" />
           </button>
         </div>
 
         {/* Modal Body */}
         {!hasApiKey ? (
           /* API Key Prompt */
-          <div className="flex-1 p-8 flex flex-col items-center justify-center text-center max-w-md mx-auto space-y-4">
-            <div className="p-3 theme-accent-subtle-bg rounded-2xl border theme-accent-subtle-border theme-accent-text">
-              <Key className="w-8 h-8" />
+          <div className="flex-1 overflow-y-auto p-5 lg:p-8 flex flex-col items-center justify-center text-center max-w-md mx-auto space-y-3 lg:space-y-4">
+            <div className="p-2.5 lg:p-3 theme-accent-subtle-bg rounded-2xl border theme-accent-subtle-border theme-accent-text">
+              <Key className="w-6 h-6 lg:w-8 lg:h-8" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-white">
+              <h3 className="text-sm lg:text-base font-bold text-white">
                 Enter your SteamGridDB API Key
               </h3>
               <p className="text-xs text-slate-400 mt-1">
@@ -290,7 +290,7 @@ export const SteamGridDBModal: React.FC<SteamGridDBModalProps> = ({
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
                 placeholder="Paste SteamGridDB API Key..."
-                className="w-full px-3.5 py-2.5 bg-[#161a29] border border-[#2b334d] rounded-xl text-xs text-white focus:outline-none theme-accent-focus font-mono"
+                className="w-full px-3.5 py-2 lg:py-2.5 bg-[#161a29] border border-[#2b334d] rounded-xl text-xs text-white focus:outline-none theme-accent-focus font-mono"
               />
 
               <div className="flex items-center justify-between pt-1">
@@ -314,53 +314,53 @@ export const SteamGridDBModal: React.FC<SteamGridDBModalProps> = ({
           </div>
         ) : (
           /* Main Asset Browser */
-          <div className="flex-1 flex flex-col overflow-hidden">
+          <div className="flex-1 flex flex-col overflow-hidden min-h-0">
             {/* Asset Type Selector Bar */}
-            <div className="px-6 py-3 border-b border-white/10 bg-black/20 flex items-center justify-between gap-3">
+            <div className="px-3 py-2 lg:px-6 lg:py-3 border-b border-white/10 bg-black/20 flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 lg:gap-3 shrink-0">
               <div
                 data-gamepad-tabs="true"
-                className="flex items-center space-x-2 bg-black/40 p-1 rounded-xl border border-white/10"
+                className="flex items-center space-x-1 lg:space-x-2 bg-black/40 p-1 rounded-xl border border-white/10 overflow-x-auto max-w-full"
               >
                 <button
                   onClick={() => setAssetType("grids")}
                   data-gamepad-tab-active={assetType === "grids" ? "true" : undefined}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  className={`px-2.5 py-1 lg:px-3 lg:py-1.5 rounded-lg text-[11px] lg:text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
                     assetType === "grids"
                       ? "theme-accent-btn font-bold"
                       : "text-slate-400 hover:text-slate-200"
                   }`}
                 >
-                  Covers (Vertical)
+                  Covers<span className="hidden lg:inline"> (Vertical)</span>
                 </button>
 
                 <button
                   onClick={() => setAssetType("heroes")}
                   data-gamepad-tab-active={assetType === "heroes" ? "true" : undefined}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  className={`px-2.5 py-1 lg:px-3 lg:py-1.5 rounded-lg text-[11px] lg:text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
                     assetType === "heroes"
                       ? "theme-accent-btn font-bold"
                       : "text-slate-400 hover:text-slate-200"
                   }`}
                 >
-                  Heroes (1920x620)
+                  Heroes<span className="hidden lg:inline"> (1920x620)</span>
                 </button>
 
                 <button
                   onClick={() => setAssetType("logos")}
                   data-gamepad-tab-active={assetType === "logos" ? "true" : undefined}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  className={`px-2.5 py-1 lg:px-3 lg:py-1.5 rounded-lg text-[11px] lg:text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
                     assetType === "logos"
                       ? "theme-accent-btn font-bold"
                       : "text-slate-400 hover:text-slate-200"
                   }`}
                 >
-                  Logos (Transparent)
+                  Logos<span className="hidden lg:inline"> (Transparent)</span>
                 </button>
 
                 <button
                   onClick={() => setAssetType("icons")}
                   data-gamepad-tab-active={assetType === "icons" ? "true" : undefined}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  className={`px-2.5 py-1 lg:px-3 lg:py-1.5 rounded-lg text-[11px] lg:text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
                     assetType === "icons"
                       ? "theme-accent-btn font-bold"
                       : "text-slate-400 hover:text-slate-200"
@@ -371,14 +371,14 @@ export const SteamGridDBModal: React.FC<SteamGridDBModalProps> = ({
               </div>
 
               {/* Search & Animated Only Filter Controls */}
-              <div className="flex items-center space-x-2">
+              <div className="flex items-center space-x-1.5 lg:space-x-2 flex-1 lg:flex-none justify-end min-w-0">
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
                     setSelectedGameId(null);
                     loadAssets(assetType, searchQuery);
                   }}
-                  className="relative w-48 sm:w-56"
+                  className="relative flex-1 min-w-[120px] max-w-[220px] lg:flex-none lg:w-56 lg:max-w-none"
                 >
                   <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
@@ -386,27 +386,29 @@ export const SteamGridDBModal: React.FC<SteamGridDBModalProps> = ({
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Search SteamGridDB..."
-                    className="w-full pl-8 pr-3 py-1.5 bg-[#141825] border border-[#242b3e] focus:border-[var(--app-accent-color)] rounded-xl text-xs text-slate-200 placeholder-slate-500 focus:outline-none"
+                    className="w-full pl-8 pr-2.5 lg:pr-3 py-1 lg:py-1.5 bg-[#141825] border border-[#242b3e] focus:border-[var(--app-accent-color)] rounded-xl text-[11px] lg:text-xs text-slate-200 placeholder-slate-500 focus:outline-none"
                   />
                 </form>
 
                 <button
                   onClick={() => setAnimatedOnly(!animatedOnly)}
-                  className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer shrink-0 ${
+                  className={`flex items-center space-x-1 lg:space-x-1.5 px-2.5 py-1 lg:px-3 lg:py-1.5 rounded-xl border text-[11px] lg:text-xs font-semibold transition-all cursor-pointer shrink-0 ${
                     animatedOnly
                       ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
                       : "bg-[#141825] text-slate-400 border-[#242b3e] hover:text-slate-200"
                   }`}
                 >
                   <Film className="w-3.5 h-3.5" />
-                  <span>Animated Only</span>
+                  <span>
+                    Animated<span className="hidden lg:inline"> Only</span>
+                  </span>
                 </button>
               </div>
             </div>
 
             {/* Multiple Game Matches Selector (only shown when > 1 match exists) */}
             {gameMatches.length > 1 && (
-              <div className="px-6 py-2 border-b border-white/10 bg-black/15 flex items-center gap-1.5 overflow-x-auto shrink-0">
+              <div className="px-3 py-1.5 lg:px-6 lg:py-2 border-b border-white/10 bg-black/15 flex items-center gap-1.5 overflow-x-auto shrink-0">
                 {gameMatches.map((m) => {
                   const isSelected = selectedGameId === m.id;
                   return (
@@ -432,7 +434,7 @@ export const SteamGridDBModal: React.FC<SteamGridDBModalProps> = ({
             )}
 
             {/* Assets Grid Content */}
-            <div className="flex-1 overflow-y-auto p-6">
+            <div className="flex-1 overflow-y-auto p-3 lg:p-6 min-h-0">
               {isLoading ? (
                 <div className="h-full flex flex-col items-center justify-center space-y-2 text-slate-400">
                   <Loader2 className="w-8 h-8 theme-accent-text animate-spin" />
@@ -552,11 +554,14 @@ export const SteamGridDBModal: React.FC<SteamGridDBModalProps> = ({
                           )}
 
                           {/* Hover Overlay Button */}
-                          <div className="absolute inset-0 bg-black/75 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center p-3 z-20">
+                          <div className="absolute inset-0 bg-black/75 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center p-2 lg:p-3 z-20">
                             <button
-                              onClick={() => handleApply(asset)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (applyingUrl !== asset.url) handleApply(asset);
+                              }}
                               disabled={applyingUrl === asset.url}
-                              className={`px-4 py-2 font-bold rounded-lg text-xs transition-all flex items-center justify-center space-x-1.5 shadow-lg cursor-pointer disabled:opacity-50 ${
+                              className={`px-3 py-1.5 lg:px-4 lg:py-2 font-bold rounded-lg text-[11px] lg:text-xs transition-all flex items-center justify-center space-x-1.5 shadow-lg cursor-pointer disabled:opacity-50 ${
                                 recentlyAppliedUrl === asset.url || recentlyAppliedUrl === asset.thumb
                                   ? "bg-emerald-500 hover:bg-emerald-400 text-slate-950"
                                   : "theme-accent-btn"

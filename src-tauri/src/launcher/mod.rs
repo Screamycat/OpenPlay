@@ -5,7 +5,9 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
-use tauri::{AppHandle, Emitter};
+#[cfg(not(target_os = "android"))]
+use tauri::Emitter;
+use crate::AppHandle;
 
 pub mod runners;
 pub mod wine;
@@ -523,6 +525,21 @@ impl GameLauncher {
 
         if let Some(aid) = action_id {
             if let Some(action) = game.play_actions.iter().find(|a| a.id == aid) {
+                if let Some(ref emu_id) = action.emulator_id {
+                    if !emu_id.trim().is_empty() {
+                        return Self::launch_game(
+                            sink,
+                            db,
+                            game.id,
+                            "Emulation".to_string(),
+                            game.source_id,
+                            Some(action.path.clone()),
+                            action.working_dir.clone().or(game.install_directory.clone()),
+                            action.arguments.clone(),
+                            Some(emu_id.clone()),
+                        );
+                    }
+                }
                 return Self::launch_custom_action(
                     sink,
                     db.clone(),
@@ -818,9 +835,41 @@ impl GameLauncher {
             }
         }
 
-        // Emulated Game
+        // Emulated Game (also supports native ports / standalone binaries categorized under a console,
+        // e.g. native Linux Switch 2 binaries like `longshot` when no emulator_id is assigned)
         if source.to_lowercase() == "emulation" {
             let rom_path = executable_path.ok_or_else(|| "Missing ROM file path for emulated game".to_string())?;
+
+            let has_explicit_emu = emulator_id
+                .as_deref()
+                .map(|id| !id.trim().is_empty() && !id.eq_ignore_ascii_case("native_port"))
+                .unwrap_or(false);
+
+            if !has_explicit_emu {
+                let p = Path::new(&rom_path);
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+                let is_rom_ext = matches!(
+                    ext.as_str(),
+                    "nsp" | "xci" | "nup" | "nca" | "nro" | "n64" | "z64" | "v64"
+                        | "nes" | "sfc" | "smc" | "gba" | "gb" | "gbc" | "nds" | "3ds"
+                        | "cci" | "cia" | "iso" | "rvz" | "wbfs" | "gcm" | "ciso"
+                        | "chd" | "cue" | "bin" | "cso" | "pbp" | "zip" | "7z"
+                        | "wud" | "wux" | "wua" | "rpx" | "md" | "gen" | "smd"
+                );
+                if p.is_file() && !is_rom_ext {
+                    let cwd = install_directory
+                        .filter(|d| !d.trim().is_empty())
+                        .or_else(|| p.parent().map(|dir| dir.to_string_lossy().to_string()));
+                    return Self::launch_custom_action(
+                        sink,
+                        db,
+                        game_id,
+                        Some(rom_path),
+                        launch_arguments,
+                        cwd,
+                    );
+                }
+            }
 
             let configured_consoles = db.get_configured_consoles().unwrap_or_default();
             let configured = if let Some(ref emu_id) = emulator_id {

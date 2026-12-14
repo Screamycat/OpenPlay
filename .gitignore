@@ -46,3 +46,14 @@ GEMINI.md
 *.sqlite
 *.sqlite3
 *.bak
+
+# Android build outputs & local SDK paths
+android/local.properties
+android/.gradle/
+android/.kotlin/
+android/app/build/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/www/
+*.jks
+*.keystore
+.directory

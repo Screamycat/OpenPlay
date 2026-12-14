@@ -33,7 +33,7 @@ export function getYouTubeEmbedUrl(
   if (match && match[1]) {
     const autoPlayParam = autoPlay ? "1" : "0";
     const muteParam = muted ? "1" : "0";
-    return `https://www.youtube-nocookie.com/embed/${match[1]}?autoplay=${autoPlayParam}&mute=${muteParam}&loop=1&playlist=${match[1]}&rel=0`;
+    return `https://www.youtube-nocookie.com/embed/${match[1]}?autoplay=${autoPlayParam}&mute=${muteParam}&loop=1&playlist=${match[1]}&rel=0&enablejsapi=1`;
   }
   return null;
 }

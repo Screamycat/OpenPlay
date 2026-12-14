@@ -7,14 +7,15 @@
 </picture>
 
 ### *The next-generation open-source game launcher and library manager.*  
-**Native Windows & Linux • Moving Cover Art • Built-in Superpowers • Zero Bloat**
+**Native Windows, Linux & Android • Moving Cover Art • Built-in Superpowers • Zero Bloat**
 
 [![Release](https://img.shields.io/github/v/release/Screamycat/OpenPlay?label=Release&color=783efe)](https://github.com/Screamycat/OpenPlay/releases/latest)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Electron](https://img.shields.io/badge/Desktop-Electron-47848F?logo=electron&logoColor=white)](https://www.electronjs.org/)
+[![Android](https://img.shields.io/badge/Mobile-Android_arm64-3DDC84?logo=android&logoColor=black)](#download--installation)
 [![Rust](https://img.shields.io/badge/Backend-Rust-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![React 19](https://img.shields.io/badge/Frontend-React_19-61DAFB?logo=react&logoColor=black)](https://react.dev)
-[![Platform](https://img.shields.io/badge/Platforms-Windows_%7C_Linux-555555?logo=linux&logoColor=white)](#the-cross-platform--linux-advantage)
+[![Platform](https://img.shields.io/badge/Platforms-Windows_%7C_Linux_%7C_Android-555555?logo=linux&logoColor=white)](#the-cross-platform--linux-advantage)
 
 ---
 
@@ -107,7 +108,8 @@ Every launcher has its own design philosophy and purpose. Here is how they compa
 | *Platform & Architecture* | | | | |
 | **Windows Support** | ✅ **Native** | ✅ **Native** | ❌ *No* | ✅ **Native** |
 | **Linux & SteamOS / Steam Deck** | ✅ **Native** | ❌ *Windows Only* | ✅ **Native** | ✅ **Native** |
-| **Technology Stack** | **Electron + Rust Core Daemon + React 19** | C# / WPF (.NET) | Python + GTK | Electron (Chromium + Node.js) |
+| **Android & Handhelds** | ✅ **Native (arm64 + Dual-Screen)** | ❌ *Windows Only* | ❌ *No* | ❌ *No* |
+| **Technology Stack** | **Electron / Android WebView + Rust Core + React 19** | C# / WPF (.NET) | Python + GTK | Electron (Chromium + Node.js) |
 | **Memory Footprint (Idle)** | 🟢 **Optimized (~180–240MB with Skia GPU)** | 🟡 Moderate (~180–300MB) | 🟢 Low (~120–200MB) | 🔴 Higher (~350–600MB) |
 | **100% Offline-First (Local SQLite)** | ✅ **Yes (Zero Telemetry)** | ✅ **Yes** | ✅ **Yes** | ✅ **Yes** |
 | **Setup Experience** | ⚡ **Custom Themed Wizard + All-in-One Out of Box** | 🔌 Requires 10+ Plugins | ⚙️ Runner / Script Setup | ⚡ Store Login Out of Box |
@@ -117,7 +119,7 @@ Every launcher has its own design philosophy and purpose. Here is how they compa
 | **Duplicate Merger across Stores** | ✅ **Built-in (Interactive Platform Tabs)** | 🔌 Requires Plugin | ❌ Separate entries | ❌ N/A |
 | **Playnite Backup Importer (.zip)** | ✅ **Built-in (1-Click Migration)** | ✅ Native Export | ❌ N/A | ❌ N/A |
 | **Zero-Downtime Snapshots & Backups** | ✅ **Built-in (Auto-rotation & portable .openplaybackup)** | 🔌 Extensions / Manual | ❌ Manual file copy | ❌ N/A |
-| **Cross-Device Cloud Sync (Folder Sync)** | ✅ **Built-in (Multi-Leader CRDT & PN-Counter)** | 🔌 Third-party scripts | ❌ Manual rsync | ❌ N/A |
+| **Cross-Device Cloud Sync (Folder & Google Drive)** | ✅ **Built-in (Multi-Leader CRDT, Folder & Google Drive OAuth)** | 🔌 Third-party scripts | ❌ Manual rsync | ❌ N/A |
 | **Save Location Discovery & Cloud Save Versioning** | ✅ **Built-in (Cross-OS Auto-Detect, Manual Routing & Latest-X Snapshots)** | 🔌 Third-party (Ludusavi plugin) | ❌ Manual | ✅ Built-in (Store Cloud Saves) |
 | **Direct Store Downloading & Cloud Saves** | ⚠️ Directs to Store / Native Launch | ⚠️ Directs to Store Client | 🔌 Custom Scripts | 👑 **Built-in (Legendary/Nile)** |
 | **Wine / Proton Prefix Tuning** | ⚠️ Direct Execution / Steam Proton | ❌ N/A | 👑 **Advanced Deep Runner Tuning** | ✅ Integrated Wine/Proton Tools |
@@ -178,7 +180,7 @@ We have developed a **1-click Playnite Backup Importer**:
 OpenPlay is designed from the ground up to respect user sovereignty and privacy:
 
 ### 🔄 Multi-Leader Offline-First Cloud Sync
-- **Zero Proprietary Cloud Lock-In**: Sync seamlessly across your desktop PC, Steam Deck, or handheld using your own cloud folder (OneDrive, Syncthing, Dropbox, Google Drive, Nextcloud, or a local network NAS).
+- **Zero Proprietary Cloud Lock-In**: Sync seamlessly across your desktop PC, Steam Deck, and Android handheld using either **direct Google Drive OAuth sync** or your own synced folder (OneDrive, Syncthing, Dropbox, Nextcloud, or a local network NAS).
 - **No SQLite File Corruption**: Avoids raw database file syncing over cloud drives. Each device writes exclusively to its own state file (`devices/<device_id>.json`) via atomic temporary writes.
 - **PN-Counter Playtime & Monotonic Last Played CRDTs**: Tracks session playtimes as monotonic per-device maps and merges `last_played` dates monotonically across formats—retaining accurate play history even on devices without connected third-party store clients.
 - **Two-Pass Tombstones & Curated Metadata LWW**: Deletions cleanly propagate across peer devices while completion states (`Beaten`, Auto Story Beaten), favorites, ratings, tags, and notes take precedence over uncurated local scanner passes.
@@ -211,8 +213,8 @@ graph TD
     DAEMON <--> PROC
 ```
 
-- **Runtime & Desktop Shell**: [Electron](https://www.electronjs.org/) with Chromium GPU hardware acceleration and zero-copy custom protocol streaming (`openplay://file/...`)
-- **Backend Core**: [Rust](https://www.rust-lang.org/) daemon (`openplay-core`) managing multi-store scrapers, Multi-Leader CRDT cloud sync & SHA-256 deduplicated saves, emulation engines, and background tasks
+- **Runtime & Shells**: [Electron](https://www.electronjs.org/) on Windows & Linux with Chromium GPU hardware acceleration and zero-copy custom protocol streaming (`openplay://file/...`), plus a native **Android (Kotlin + WebView + JNI)** shell with dual-screen companion display, controller Guide-button system overlay, and TV dock auto-console mode
+- **Backend Core**: Shared [Rust](https://www.rust-lang.org/) core (`openplay-core` daemon on Desktop, `libopenplay_lib.so` JNI library on Android) managing multi-store scrapers, Multi-Leader CRDT cloud sync (Folder + Google Drive) & SHA-256 deduplicated saves, emulation engines, and background tasks
 - **Database**: Embedded local SQLite via `rusqlite` with offline-first indexing
 - **Frontend Framework**: [React 19](https://react.dev/) + [TypeScript](https://www.typescriptlang.org/)
 - **Styling**: [Tailwind CSS v4](https://tailwindcss.com/) with decoupled custom themes and Anti-Softlock immunity safeguards
@@ -223,8 +225,9 @@ graph TD
 ## 📥 Download & Installation
 
 Download the latest release from **[GitHub Releases](https://github.com/Screamycat/OpenPlay/releases/latest)**:
-- **Windows**: Run `OpenPlay-Setup-<version>-win-x64.exe` (custom OpenPlay installer wizard with optional Quick Setup for Cloud Sync & API keys).
-- **Linux**: Run `OpenPlay-Setup-<version>-linux-x64.bin` (custom OpenPlay installer wizard), or grab the standalone `.AppImage` or `.deb` package.
+- **Windows (x64)**: Run `OpenPlay-Setup-<version>-win-x64.exe` (custom OpenPlay installer wizard with optional Quick Setup for Cloud Sync & API keys).
+- **Linux (x64)**: Run `OpenPlay-Setup-<version>-linux-x64.bin` (custom OpenPlay installer wizard), or grab the standalone `.AppImage` or `.deb` package.
+- **Android (arm64-v8a)**: Install `OpenPlay-<version>-android-arm64.apk` (Android 10 / API 29+ handhelds, tablets, and phones).
 
 ---
 
@@ -237,6 +240,7 @@ Ensure you have the following installed on your machine:
 - **Rust & Cargo** ([rustup.rs](https://rustup.rs/))
 - **Windows**: [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
 - **Linux**: Standard build tools (`build-essential`, `curl`, `wget`, `file`, `libssl-dev`), plus `libwebkit2gtk-4.1-dev` and `libgtk-3-dev` if building the custom installer (`installer/`)
+- **Android**: Java 17 (Temurin), Android SDK (API 34) + NDK 27, `cargo-ndk`, and Rust target `aarch64-linux-android` (`npm run android:build` / `npm run android:release`)
 
 ### Setup & Run
 

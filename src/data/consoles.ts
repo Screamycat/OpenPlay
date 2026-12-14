@@ -201,7 +201,7 @@ export const CONSOLE_PRESETS: ConsolePreset[] = [
     year: 2017,
     retroachievements: false,
     popular_rank: 9,
-    extensions: ["nsp", "xci", "nca"],
+    extensions: ["nsp", "xci", "nca", "nup"],
     emulators: [
       {
         name: "Ryujinx (Standalone)",
@@ -232,6 +232,58 @@ export const CONSOLE_PRESETS: ConsolePreset[] = [
         name: "Citron (Standalone)",
         emulator_type: "standalone",
         default_args: '-f -g "{rom_path}"',
+      },
+      {
+        name: "Peanuts Native (Android Native)",
+        emulator_type: "standalone",
+        default_args: '"{rom_path}"',
+      },
+      {
+        name: "Custom Standalone",
+        emulator_type: "standalone",
+        default_args: '"{rom_path}"',
+      },
+    ],
+  },
+  {
+    id: "switch2",
+    name: "Nintendo Switch 2",
+    manufacturer: "Nintendo",
+    year: 2025,
+    retroachievements: false,
+    experimental: true,
+    popular_rank: 3,
+    extensions: ["nup", "nsp", "xci"],
+    emulators: [
+      {
+        name: "BananaNative (Android Native · Experimental)",
+        emulator_type: "standalone",
+        default_args: '"{rom_path}"',
+      },
+      {
+        name: "Hokkaido (Android · Experimental)",
+        emulator_type: "standalone",
+        default_args: '"{rom_path}"',
+      },
+      {
+        name: "Eden NX2 (Android · Experimental)",
+        emulator_type: "standalone",
+        default_args: '"{rom_path}"',
+      },
+      {
+        name: "Lichii (Desktop · Experimental)",
+        emulator_type: "standalone",
+        default_args: '"{rom_path}"',
+      },
+      {
+        name: "Eglantine (Desktop · Experimental)",
+        emulator_type: "standalone",
+        default_args: '"{rom_path}"',
+      },
+      {
+        name: "Native Port / Standalone Binary",
+        emulator_type: "standalone",
+        default_args: "",
       },
       {
         name: "Custom Standalone",

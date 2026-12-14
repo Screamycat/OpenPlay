@@ -114,6 +114,8 @@ pub struct PortableUIConfig {
     #[serde(default)]
     pub trailer_muted: Option<bool>,
     #[serde(default)]
+    pub trailer_volume: Option<u32>,
+    #[serde(default)]
     pub merge_duplicates: Option<bool>,
     #[serde(default)]
     pub unmerged_game_ids: Option<Vec<String>>,
@@ -139,6 +141,10 @@ pub struct PortableUIConfig {
     pub default_theme_config: Option<HashMap<String, serde_json::Value>>,
     #[serde(default)]
     pub api_keys: Option<PortableApiKeys>,
+    #[serde(default)]
+    pub console_profiles: Option<Vec<crate::models::ConsoleProfile>>,
+    #[serde(default)]
+    pub console_active_profile_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -206,11 +212,30 @@ pub struct DeviceStatePayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PortableGameAchievements {
+    pub game_id: String,
+    pub source: String,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    pub title: String,
+    pub achievements: Vec<crate::models::Achievement>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceAchievementsPayload {
+    pub device_id: String,
+    pub updated_at: String,
+    pub games: Vec<PortableGameAchievements>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncSummary {
     pub success: bool,
     pub games_pulled: usize,
     pub games_pushed: usize,
     pub games_deleted: usize,
+    #[serde(default)]
+    pub achievements_synced: usize,
     #[serde(default)]
     pub extensions_synced: usize,
     #[serde(default)]
@@ -223,6 +248,8 @@ pub struct SyncSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CloudSyncStatus {
     pub enabled: bool,
+    #[serde(default = "default_provider_folder")]
+    pub provider: String, // "folder" | "gdrive"
     pub folder_path: Option<String>,
     pub device_id: String,
     pub device_name: String,
@@ -235,6 +262,14 @@ pub struct CloudSyncStatus {
     pub sync_extensions: bool,
     #[serde(default)]
     pub sync_api_keys: bool,
+    #[serde(default)]
+    pub gdrive_connected: bool,
+    #[serde(default)]
+    pub gdrive_email: Option<String>,
+}
+
+fn default_provider_folder() -> String {
+    "folder".to_string()
 }
 
 fn default_true() -> bool {

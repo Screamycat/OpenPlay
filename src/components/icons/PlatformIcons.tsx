@@ -259,6 +259,21 @@ export const AtariIcon: React.FC<{ className?: string }> = ({ className = "w-4 h
   </svg>
 );
 
+// 36. Android SVG
+export const AndroidIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+    <path d="M17.523 15.341a.857.857 0 1 1 0-1.714.857.857 0 0 1 0 1.714m-11.046 0a.857.857 0 1 1 0-1.714.857.857 0 0 1 0 1.714m11.405-6.02 1.997-3.46a.416.416 0 0 0-.152-.567.416.416 0 0 0-.568.152L17.122 8.95C15.616 8.263 13.86 7.875 12 7.875s-3.616.388-5.122 1.075L4.841 5.446a.416.416 0 0 0-.568-.152.416.416 0 0 0-.152.567l1.997 3.46C2.688 11.186.343 14.658 0 18.761h24c-.344-4.103-2.688-7.575-6.118-9.44" />
+  </svg>
+);
+
+// 37. Nintendo Switch 2 SVG (from public/platforms/Nintendo_Switch_2_logo_transparent_without_text.svg)
+export const Switch2Icon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg viewBox="0 0 512 272" fill="currentColor" className={className} aria-hidden="true">
+    <path d="m127.1,4.13l-58.5,0c-37.9,0 -68.6,30.7 -68.6,68.6l0,130.4c0,37.9 30.7,68.6 68.6,68.6l58.5,0c1.1,0 2,-0.9 2,-2l0,-263.6c0,-1.1 -0.8,-2 -2,-2m-19.6,246.1l-38.9,0c-12.6,0 -24.4,-4.9 -33.3,-13.8s-13.8,-20.7 -13.8,-33.3l0,-130.3c0,-12.6 4.9,-24.4 13.8,-33.3s20.7,-13.8 33.3,-13.8l38.9,0l0,224.5zm-40.7,-190.9c13.9,0 25.2,11.3 25.2,25.2s-11.2,25.1 -25.2,25.1c-13.9,0 -25.1,-11.3 -25.1,-25.2c0,-13.8 11.3,-25.1 25.1,-25.1m132.2,-55.2l-41.4,0c-1,0 -1.7,0.8 -1.7,1.8l0,264c0,1.1 0.9,2 1.9,2l41.2,0c37.9,0 68.6,-30.7 68.6,-68.6l0,-130.5c0.1,-37.9 -30.7,-68.6 -68.6,-68.7m9.8,174.3c-15,0 -27.1,-12.1 -27.1,-27.1c0,-14.9 12.1,-27.1 27.1,-27.1c14.9,0 27.1,12.1 27.1,27.1s-12.1,27.1 -27.1,27.1" />
+    <path d="m312.8,271.83l0,-46c4.8,-3.9 22.7,-19.4 41.7,-35.7c17.1,-14.7 34.2,-29.5 51.6,-43.8c13.1,-10.8 38.1,-30.6 38.8,-50c0.9,-22.8 -15.3,-37.6 -39.4,-37.6c-14.4,0 -31.3,8 -41.6,16.7s-23.4,20 -23.4,20l-37.9,-41.1c32.2,-36.1 66.8,-54.3 102.8,-54.3c76.8,-1.9 134.7,83.7 76.3,150.8c-21.2,23.4 -45.3,45.3 -70,64.7l100.3,0l0,56.3l-199.2,0z" />
+  </svg>
+);
+
 // 35. Local PC / Windows / Desktop High-Fidelity SVG
 export const LocalPcIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
   <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
@@ -283,6 +298,7 @@ export const PlatformIcon: React.FC<PlatformIconProps> = ({
   const mergedClass = `${className} ${colorClass}`;
 
   // 1. Specific Consoles & Handhelds (evaluated first to avoid generic "nintendo" or "playstation" collisions)
+  if (p === "switch2" || p === "switch 2" || p.includes("switch 2") || p.includes("switch2") || p === "console_switch2") return <Switch2Icon className={mergedClass} />;
   if (p === "switch" || p.includes("nintendo switch") || p === "console_switch") return <NintendoIcon className={mergedClass} />;
   if (p === "snes" || p.includes("super nintendo") || p.includes("super famicom")) return <SnesIcon className={mergedClass} />;
   if (p === "nes" || p.includes("nintendo entertainment system") || p.includes("famicom")) return <NesIcon className={mergedClass} />;
@@ -324,7 +340,7 @@ export const PlatformIcon: React.FC<PlatformIconProps> = ({
   if (p === "psn" || p.includes("playstation")) return <PlayStationIcon className={mergedClass} />;
   if (p.includes("nintendo")) return <NintendoIcon className={mergedClass} />;
   if (p === "retroachievements" || p === "ra") return <RetroAchievementsIcon className={mergedClass} />;
-  if (p === "googleplay" || p.includes("google")) return <GooglePlayIcon className={mergedClass} />;
+  if (p === "android" || p === "googleplay" || p.includes("google")) return <GooglePlayIcon className={mergedClass} />;
   if (p === "roblox") return <RobloxIcon className={mergedClass} />;
 
   // Generic Emulation fallback

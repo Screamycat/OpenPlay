@@ -43,6 +43,91 @@ pub fn resolve_emulator_paths(db: &Database, game: &Game) -> Vec<ResolvedSavePat
     let mut save_candidates: Vec<(PathBuf, String)> = Vec::new();
     let mut config_candidates: Vec<(PathBuf, String)> = Vec::new();
 
+    #[cfg(target_os = "android")]
+    {
+        let ext = PathBuf::from("/storage/emulated/0");
+        let android_data = ext.join("Android/data");
+
+        if emu_hint.contains("retroarch") {
+            save_candidates.push((ext.join("RetroArch/saves"), "RetroArch Android Saves".to_string()));
+            save_candidates.push((android_data.join("com.retroarch/files/saves"), "RetroArch Saves".to_string()));
+            save_candidates.push((android_data.join("com.retroarch.aarch64/files/saves"), "RetroArch 64 Saves".to_string()));
+            config_candidates.push((android_data.join("com.retroarch/files"), "RetroArch Android Config".to_string()));
+        }
+
+        if emu_hint.contains("dolphin") || platform_lower.contains("gamecube") || (platform_lower.contains("wii") && !platform_lower.contains("wii u")) {
+            let bases = [
+                android_data.join("org.dolphinemu.dolphinemu/files"),
+                ext.join("dolphin-emu"),
+            ];
+            for base in bases {
+                if platform_lower.contains("wii") {
+                    save_candidates.push((base.join("Wii"), "Dolphin Android Wii NAND".to_string()));
+                } else {
+                    save_candidates.push((base.join("GC"), "Dolphin Android GameCube Cards".to_string()));
+                }
+                config_candidates.push((base.join("Config"), "Dolphin Android Config".to_string()));
+            }
+        }
+
+        if emu_hint.contains("pcsx2") || emu_hint.contains("armsx2") || emu_hint.contains("nethersx2") || emu_hint.contains("aethersx2") || platform_lower.contains("playstation 2") || platform_lower.contains("ps2") {
+            for pkg in ["come.nanodata.armsx2", "xyz.aethersx2.android"] {
+                save_candidates.push((android_data.join(pkg).join("files/memcards"), "PS2 Android Memory Cards".to_string()));
+                config_candidates.push((android_data.join(pkg).join("files/inis"), "PS2 Android Config".to_string()));
+            }
+        }
+
+        if emu_hint.contains("duckstation") || platform_lower == "sony playstation" || platform_lower == "playstation" {
+            save_candidates.push((android_data.join("com.github.stenzek.duckstation/files/memcards"), "DuckStation Android Cards".to_string()));
+            config_candidates.push((android_data.join("com.github.stenzek.duckstation/files"), "DuckStation Android Config".to_string()));
+        }
+
+        if emu_hint.contains("ppsspp") || platform_lower.contains("psp") || platform_lower.contains("portable") {
+            save_candidates.push((ext.join("PSP/SAVEDATA"), "PPSSPP Android Save Data".to_string()));
+            save_candidates.push((android_data.join("org.ppsspp.ppsspp/files/PSP/SAVEDATA"), "PPSSPP App Save Data".to_string()));
+            config_candidates.push((ext.join("PSP/SYSTEM"), "PPSSPP Android Config".to_string()));
+        }
+
+        if emu_hint.contains("cemu") || platform_lower.contains("wii u") {
+            save_candidates.push((android_data.join("info.cemu.cemu/files/mlc01/usr/save"), "Cemu Android Save Data".to_string()));
+            save_candidates.push((ext.join("Cemu/mlc01/usr/save"), "Cemu Storage Save Data".to_string()));
+        }
+
+        if emu_hint.contains("yuzu") || emu_hint.contains("eden") || emu_hint.contains("citron") || emu_hint.contains("sudachi") || emu_hint.contains("ryujinx") || platform_lower.contains("switch") {
+            for pkg in [
+                "com.theemulat.yuzuemulator",
+                "dev.eden.eden_emulator",
+                "org.citron.citron_emu",
+                "org.yuzu.yuzu_emu",
+                "org.sudachi.sudachi_emu",
+            ] {
+                save_candidates.push((android_data.join(pkg).join("files/nand/user/save"), "Switch Android NAND Saves".to_string()));
+            }
+        }
+
+        if emu_hint.contains("citra") || emu_hint.contains("lime3ds") || emu_hint.contains("azahar") || platform_lower.contains("3ds") {
+            for pkg in ["org.azahar_emu.azahar", "io.github.lime3ds.android", "org.citra.citra_emu"] {
+                save_candidates.push((android_data.join(pkg).join("files/sdmc"), "3DS Android SDMC Saves".to_string()));
+            }
+            save_candidates.push((ext.join("citra-emu/sdmc"), "3DS Storage SDMC Saves".to_string()));
+        }
+
+        if emu_hint.contains("melonds") || emu_hint.contains("drastic") || platform_lower.contains("nintendo ds") {
+            if let Some(ref rom) = rom_path {
+                if let (Some(parent), Some(stem)) = (rom.parent(), rom.file_stem().and_then(|s| s.to_str())) {
+                    for ext_sav in ["sav", "dsv"] {
+                        let cand = parent.join(format!("{}.{}", stem, ext_sav));
+                        if cand.exists() {
+                            save_candidates.push((cand, "Adjacent NDS Save".to_string()));
+                        }
+                    }
+                }
+            }
+            save_candidates.push((ext.join("DraStic/backup"), "DraStic Backup Saves".to_string()));
+            save_candidates.push((android_data.join("me.magnum.melonds/files"), "melonDS Saves".to_string()));
+        }
+    }
+
     if emu_hint.contains("retroarch") {
         if let Some(ref exe_dir) = emu_exe_dir {
             save_candidates.push((exe_dir.join("saves"), "RetroArch Saves".to_string()));

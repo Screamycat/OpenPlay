@@ -5,6 +5,10 @@ import { Game } from "../types/game";
 import { GameAchievementSummary } from "../types/achievement";
 import { Trophy, Lock, ChevronRight, Loader2 } from "lucide-react";
 import { formatUnlockDate } from "../utils/date";
+import {
+  gameDirectlySupportsAchievements,
+  resolveAchievementTargetGame,
+} from "../utils/merger";
 
 const sessionCheckedGames = new Set<string>();
 
@@ -20,15 +24,9 @@ export const AchievementsQuickWidget: React.FC<AchievementsQuickWidgetProps> = (
   const [summary, setSummary] = useState<GameAchievementSummary | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
-  const srcLower = game.source.toLowerCase();
-  const supportsAchievements =
-    (srcLower === "steam" && !!game.source_id) ||
-    (srcLower === "epic" && (!!game.source_id || !!game.notes?.includes("namespace:"))) ||
-    (srcLower === "gog" && !!game.source_id) ||
-    (srcLower === "xbox" && !!game.source_id) ||
-    ((srcLower === "ea app" || srcLower === "ea") && !!game.source_id) ||
-    srcLower.includes("retro") ||
-    game.id.startsWith("ra_");
+  const targetGame = resolveAchievementTargetGame(game);
+  const targetId = targetGame.id;
+  const supportsAchievements = gameDirectlySupportsAchievements(targetGame);
 
   useEffect(() => {
     let isMounted = true;
@@ -39,20 +37,20 @@ export const AchievementsQuickWidget: React.FC<AchievementsQuickWidgetProps> = (
         setIsLoading(true);
         let res = await invoke<GameAchievementSummary>(
           "get_game_achievement_summary",
-          { gameId: game.id }
+          { gameId: targetId }
         );
-        // If 0 achievements cached and it's a Steam or Epic game not yet checked this session, auto-sync once
+        // If 0 achievements cached and it's a supported store/RA game not yet checked this session, auto-sync once
         if (
           res.total_achievements === 0 &&
           supportsAchievements &&
-          !sessionCheckedGames.has(game.id)
+          !sessionCheckedGames.has(targetId)
         ) {
-          sessionCheckedGames.add(game.id);
+          sessionCheckedGames.add(targetId);
           try {
-            await invoke("sync_game_achievements", { gameId: game.id });
+            await invoke("sync_game_achievements", { gameId: targetId });
             res = await invoke<GameAchievementSummary>(
               "get_game_achievement_summary",
-              { gameId: game.id }
+              { gameId: targetId }
             );
           } catch {}
         }
@@ -69,9 +67,9 @@ export const AchievementsQuickWidget: React.FC<AchievementsQuickWidgetProps> = (
     loadSummary();
 
     const unlisten = listen<string>("achievements-updated", (event) => {
-      if (event.payload === game.id && isMounted) {
+      if (event.payload === targetId && isMounted) {
         invoke<GameAchievementSummary>("get_game_achievement_summary", {
-          gameId: game.id,
+          gameId: targetId,
         })
           .then((res) => {
             if (isMounted) setSummary(res);
@@ -84,7 +82,7 @@ export const AchievementsQuickWidget: React.FC<AchievementsQuickWidgetProps> = (
       isMounted = false;
       unlisten.then((fn) => fn());
     };
-  }, [game.id]);
+  }, [targetId, supportsAchievements]);
 
   if (isLoading && !summary) {
     return (

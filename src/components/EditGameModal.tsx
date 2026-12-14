@@ -5,6 +5,8 @@ import { Game, GameLink, GameAction } from "../types/game";
 import { GameSaveState } from "../types/saves";
 import { ConfiguredConsole, EmulatorProfile } from "../types/emulator";
 import { resolveImageSrc, formatFileSize, isVideoSrc } from "../utils/image";
+import { getAndroidBridge, isAndroidPlatform, AndroidInstalledApp } from "../utils/ipc";
+import { getCurrentPlayActionOs } from "../utils/playActions";
 import { MetadataDiffModal, MetadataComparison } from "./MetadataDiffModal";
 import { normalizeCompletionStatus } from "../utils/completionStatus";
 import { PlatformIcon } from "./icons/PlatformIcons";
@@ -251,6 +253,21 @@ export const EditGameModal: React.FC<EditGameModalProps> = ({
 
   // Tab 3: Play Actions (Dual Launch & Alternate Executables)
   const [playActions, setPlayActions] = useState<GameAction[]>(game.play_actions || []);
+  const onAndroid = isAndroidPlatform();
+  const [installedAndroidApps, setInstalledAndroidApps] = useState<AndroidInstalledApp[]>([]);
+
+  useEffect(() => {
+    if (!onAndroid) return;
+    const bridge = getAndroidBridge();
+    if (!bridge) return;
+    bridge
+      .listInstalledApps(true)
+      .then((apps) => {
+        const sorted = [...(apps || [])].sort((a, b) => a.label.localeCompare(b.label));
+        setInstalledAndroidApps(sorted);
+      })
+      .catch(() => {});
+  }, [onAndroid]);
 
   // Scores & Playtime: Completion Status & Auto Beaten
   const [completionStatus, setCompletionStatus] = useState<string>(
@@ -405,29 +422,38 @@ export const EditGameModal: React.FC<EditGameModalProps> = ({
   };
 
   const handleAddPlayAction = () => {
+    const currentOs = getCurrentPlayActionOs();
     const newAction: GameAction = {
       id: crypto.randomUUID(),
-      name: "Play with Mods",
+      name: onAndroid ? "Play via Android Runner" : "Play Alternate",
       path: "",
       arguments: "",
       working_dir: "",
       is_primary: playActions.length === 0,
+      platform: currentOs,
     };
     setPlayActions([...playActions, newAction]);
   };
 
   const handleUpdatePlayAction = (id: string, updates: Partial<GameAction>) => {
-    setPlayActions((prev) =>
-      prev.map((act) => {
+    setPlayActions((prev) => {
+      const targetAct = prev.find((a) => a.id === id);
+      const targetOs = updates.platform !== undefined ? updates.platform : targetAct?.platform;
+      return prev.map((act) => {
         if (act.id === id) {
           return { ...act, ...updates };
         }
+        // Only clear is_primary on sibling actions that share the same OS scope (so Linux & Android
+        // can each keep their own Primary Play Action on a cloud-synced game!)
         if (updates.is_primary && act.id !== id) {
-          return { ...act, is_primary: false };
+          const sameOs = !targetOs || !act.platform || act.platform === targetOs;
+          if (sameOs) {
+            return { ...act, is_primary: false };
+          }
         }
         return act;
-      })
-    );
+      });
+    });
   };
 
   const handleRemovePlayAction = (id: string) => {
@@ -942,6 +968,26 @@ export const EditGameModal: React.FC<EditGameModalProps> = ({
                             <span>Select ROM...</span>
                           </button>
                         </div>
+                        {onAndroid && installedAndroidApps.length > 0 && (
+                          <div className="mt-2">
+                            <select
+                              value={executablePath.startsWith("android://") ? executablePath.slice("android://".length) : ""}
+                              onChange={(e) => {
+                                if (e.target.value) {
+                                  setExecutablePath(`android://${e.target.value}`);
+                                }
+                              }}
+                              className="w-full px-3 py-1.5 bg-[#18181b] border border-white/10 rounded-xl text-zinc-200 text-[11px] focus:outline-none focus:border-white/30 cursor-pointer"
+                            >
+                              <option value="">Or pick an installed Android app (e.g. Peanuts Native, BananaNative)...</option>
+                              {installedAndroidApps.map((app) => (
+                                <option key={app.packageName} value={app.packageName}>
+                                  {app.label} ({app.packageName})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
                       </div>
 
                       {/* Emulator Profile Selector */}
@@ -955,7 +1001,7 @@ export const EditGameModal: React.FC<EditGameModalProps> = ({
                           onChange={(e) => setEmulatorId(e.target.value)}
                           className="w-full px-3 py-2 bg-[#18181b] border border-white/10 rounded-xl text-white focus:outline-none focus:border-white/30 transition-all cursor-pointer text-xs"
                         >
-                          <option value="">-- None / System Default --</option>
+                          <option value="">-- None / Native Port (Direct Launch) --</option>
                           {configuredConsoles.map((conf) => (
                             <option key={conf.id} value={conf.id}>
                               {conf.name} ({conf.emulator_name}{conf.core_name ? ` - ${conf.core_name}` : ""})
@@ -1381,6 +1427,76 @@ export const EditGameModal: React.FC<EditGameModalProps> = ({
                                 <span>Browse...</span>
                               </button>
                             </div>
+                            {onAndroid && installedAndroidApps.length > 0 && (
+                              <select
+                                value={act.path.startsWith("android://") ? act.path.slice("android://".length) : ""}
+                                onChange={(e) => {
+                                  const pkg = e.target.value;
+                                  if (!pkg) return;
+                                  const pickedApp = installedAndroidApps.find((a) => a.packageName === pkg);
+                                  handleUpdatePlayAction(act.id, {
+                                    path: `android://${pkg}`,
+                                    platform: "android",
+                                    ...(pickedApp && (!act.name || act.name.startsWith("Play via") || act.name === "Play Alternate")
+                                      ? { name: `Play via ${pickedApp.label}` }
+                                      : {}),
+                                  });
+                                }}
+                                className="mt-1.5 w-full px-3 py-1.5 bg-[#18181b] border border-white/10 rounded-xl text-zinc-200 text-[11px] focus:outline-none focus:border-white/30 cursor-pointer"
+                              >
+                                <option value="">Or pick an installed Android app (Peanuts Native, BananaNative...)...</option>
+                                {installedAndroidApps.map((app) => (
+                                  <option key={app.packageName} value={app.packageName}>
+                                    {app.label} ({app.packageName})
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
+
+                          {/* Target OS (for cross-device Cloud Sync) */}
+                          <div>
+                            <label className="block text-zinc-400 text-[11px] mb-1">
+                              Target OS
+                            </label>
+                            <select
+                              value={act.platform || ""}
+                              onChange={(e) =>
+                                handleUpdatePlayAction(act.id, {
+                                  platform: e.target.value || undefined,
+                                })
+                              }
+                              className="w-full px-3 py-1.5 bg-[#18181b] border border-white/10 rounded-xl text-white text-[11px] focus:outline-none focus:border-white/30 cursor-pointer"
+                            >
+                              <option value="">Any OS</option>
+                              <option value="android">Android</option>
+                              <option value="linux">Linux</option>
+                              <option value="windows">Windows</option>
+                              <option value="macos">macOS</option>
+                            </select>
+                          </div>
+
+                          {/* Emulator Profile (Optional, for multi-emulator ROM/NUP launching) */}
+                          <div>
+                            <label className="block text-zinc-400 text-[11px] mb-1">
+                              Emulator / Runner Profile (Optional)
+                            </label>
+                            <select
+                              value={act.emulator_id || ""}
+                              onChange={(e) =>
+                                handleUpdatePlayAction(act.id, {
+                                  emulator_id: e.target.value || undefined,
+                                })
+                              }
+                              className="w-full px-3 py-1.5 bg-[#18181b] border border-white/10 rounded-xl text-white text-[11px] focus:outline-none focus:border-white/30 cursor-pointer"
+                            >
+                              <option value="">Direct / Native Launch</option>
+                              {configuredConsoles.map((conf) => (
+                                <option key={conf.id} value={conf.id}>
+                                  {conf.name} ({conf.emulator_name})
+                                </option>
+                              ))}
+                            </select>
                           </div>
 
                           {/* Arguments */}

@@ -25,8 +25,24 @@ export function getStaticFallbackCover(pathOrUrl?: string): string | undefined {
   const resolved = resolveImageSrc(pathOrUrl);
   if (!resolved) return undefined;
 
-  // SteamGridDB does not host static .jpg/.png files for animated .webm hashes
+  // Map SteamGridDB `.webm` thumbnails back to their real `/grid/`, `/hero/`, or `/logo/` image URL
+  // so <video poster> and video-failure fallbacks render crisp artwork instead of 404ing `/thumb/*.webp`
   if (resolved.includes("steamgriddb.com")) {
+    const clean = resolved.split("?")[0].split("#")[0];
+    const file = clean.split("/").pop() || "";
+    const dotIdx = file.lastIndexOf(".");
+    if (dotIdx > 0) {
+      const hash = file.slice(0, dotIdx);
+      if (clean.includes("/thumb/") || clean.includes("/grid/")) {
+        return `https://cdn2.steamgriddb.com/grid/${hash}.webp`;
+      }
+      if (clean.includes("/hero_thumb/") || clean.includes("/hero/")) {
+        return `https://cdn2.steamgriddb.com/hero/${hash}.webp`;
+      }
+      if (clean.includes("/logo_thumb/") || clean.includes("/logo/")) {
+        return `https://cdn2.steamgriddb.com/logo/${hash}.webp`;
+      }
+    }
     return undefined;
   }
 
@@ -37,14 +53,31 @@ export function resolveImageSrc(pathOrUrl?: string): string | undefined {
   if (!pathOrUrl) return undefined;
 
   // Map heavy animated SteamGridDB WebP/APNG files (up to 49MB compressed / 1.3GB uncompressed RGBA in WebKitGTK)
-  // to their lightweight hardware-accelerated .webm streams (~58KB - 2.8MB)
+  // to their lightweight hardware-accelerated .webm streams (~58KB - 2.8MB).
+  // On Android Chromium 109, keep heroes & clear logos as native animated `.webp` so they render in
+  // perfect sync with Screen-2 from the shared local flash cache with ZERO MediaCodec decoder contention!
   if (pathOrUrl.includes("steamgriddb.com")) {
+    const isAndroid =
+      typeof window !== "undefined" && (window as any).openplayAPI?.platform === "android";
     const clean = pathOrUrl.split("?")[0].split("#")[0];
     const file = clean.split("/").pop() || "";
     const dotIdx = file.lastIndexOf(".");
     if (dotIdx > 0) {
       const hash = file.slice(0, dotIdx);
       const ext = file.slice(dotIdx + 1).toLowerCase();
+
+      if (isAndroid) {
+        // Keep tiny transparent clear logos as native animated `.webp` (zero video decoder slot),
+        // while heroes use lightweight hardware-decoded `.webm` (~1MB vs 15MB CPU-decoded WebP)
+        // so WebView stays smooth even when driving a 4K HDMI TV!
+        if (clean.includes("/logo_thumb/") && ext === "webm") {
+          return `https://cdn2.steamgriddb.com/logo/${hash}.webp`;
+        }
+        if (clean.includes("/logo/")) {
+          return pathOrUrl;
+        }
+      }
+
       if (ext === "webp" || KNOWN_SGDB_APNG_GRID_HASHES.has(hash)) {
         if (clean.includes("/grid/")) {
           return `https://cdn2.steamgriddb.com/thumb/${hash}.webm`;
@@ -91,6 +124,36 @@ export function resolveImageSrc(pathOrUrl?: string): string | undefined {
   } catch (err) {
     console.warn("Could not convert local file src:", pathOrUrl, err);
     return pathOrUrl;
+  }
+}
+
+/**
+ * Resolves artwork for static native image renderers (e.g. Android secondary display Presentation)
+ * WITHOUT rewriting SteamGridDB animated WebP/APNG URLs into `.webm` videos, so Android's
+ * native ImageDecoder renders the real artwork instead of rejecting a video stream.
+ */
+export function resolveStaticImageSrc(pathOrUrl?: string): string | undefined {
+  if (!pathOrUrl) return undefined;
+  const trimmed = pathOrUrl.trim();
+  if (!trimmed) return undefined;
+
+  if (
+    trimmed.startsWith("http://") ||
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("data:") ||
+    trimmed.startsWith("blob:") ||
+    trimmed.startsWith("asset:")
+  ) {
+    return trimmed;
+  }
+  if (trimmed.startsWith("custom://") || /^[a-zA-Z]:[\\/]/.test(trimmed)) {
+    return undefined;
+  }
+  try {
+    const normalized = trimmed.replace(/\\/g, "/");
+    return convertFileSrc(normalized);
+  } catch {
+    return trimmed;
   }
 }
 

@@ -3130,7 +3130,7 @@ impl RiotScanner {
         out
     }
 
-    fn find_riot_client_exe() -> Option<String> {
+    pub fn find_riot_client_exe() -> Option<String> {
         let installs_json = PathBuf::from(r"C:\ProgramData\Riot Games\RiotClientInstalls.json");
         if installs_json.exists() {
             if let Ok(content) = fs::read_to_string(&installs_json) {

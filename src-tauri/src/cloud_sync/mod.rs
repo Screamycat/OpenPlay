@@ -1,8 +1,11 @@
+pub mod gdrive;
+
 use crate::db::Database;
 use crate::models::{
-    AppConfig, CloudSyncStatus, DeviceStatePayload, ExtensionTombstone, Game, PeerDeviceInfo,
-    PortableApiKeys, PortableExtensionsState, PortableGameRecord, PortableUIConfig,
-    SyncSummary, SyncedExtensionPackage, TombstoneRecord,
+    Achievement, AppConfig, CloudSyncStatus, DeviceAchievementsPayload, DeviceStatePayload,
+    ExtensionTombstone, Game, PeerDeviceInfo, PortableApiKeys, PortableExtensionsState,
+    PortableGameAchievements, PortableGameRecord, PortableUIConfig, SyncSummary,
+    SyncedExtensionPackage, TombstoneRecord,
 };
 use chrono::{Local, TimeZone};
 use sha2::{Digest, Sha256};
@@ -24,7 +27,7 @@ pub fn is_sync_settings_enabled(db: &Database) -> bool {
 
 pub fn is_sync_extensions_enabled(db: &Database) -> bool {
     match db.get_setting("cloud_sync_extensions_enabled").ok().flatten() {
-        None => true,
+        None => !cfg!(target_os = "android"),
         Some(v) => v == "1" || v.eq_ignore_ascii_case("true"),
     }
 }
@@ -54,6 +57,16 @@ pub fn spawn_background_export(db: Arc<Database>) {
                         if let Some(folder) = status.folder_path {
                             let p = PathBuf::from(folder);
                             let _ = export_local_device_state(&db, &p);
+                            if status.provider == "gdrive" && status.gdrive_connected {
+                                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                                    .enable_all()
+                                    .build()
+                                {
+                                    if let Err(e) = rt.block_on(gdrive::push_to_gdrive(&db)) {
+                                        eprintln!("[GDrive] Background export push notice: {}", e);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -97,9 +110,7 @@ pub fn atomic_write_json<T: serde::Serialize>(path: &Path, data: &T) -> Result<(
 }
 
 pub fn get_local_artwork_cache_dir() -> PathBuf {
-    dirs::data_local_dir()
-        .map(|p| p.join("OpenPlay").join("custom_artwork"))
-        .unwrap_or_else(|| PathBuf::from("OpenPlayCustomArtwork"))
+    crate::paths::app_local_data_dir().join("custom_artwork")
 }
 
 /// Parses heterogeneous `last_played` date strings into Unix epoch seconds for monotonic CRDT comparison.
@@ -853,6 +864,15 @@ pub fn export_local_device_state_with_dirs(
         None
     };
 
+    let portable_console_profiles = app_cfg.console_profiles.clone().map(|list| {
+        list.into_iter()
+            .map(|mut p| {
+                p.avatar_url = export_artwork_if_local(sync_dir, p.avatar_url.as_deref(), None);
+                p
+            })
+            .collect::<Vec<_>>()
+    });
+
     let ui_config = if sync_settings {
         PortableUIConfig {
             ui_updated_at,
@@ -881,6 +901,7 @@ pub fn export_local_device_state_with_dirs(
             close_to_tray: app_cfg.close_to_tray,
             trailer_autoplay: app_cfg.trailer_autoplay,
             trailer_muted: app_cfg.trailer_muted,
+            trailer_volume: app_cfg.trailer_volume,
             merge_duplicates: app_cfg.merge_duplicates,
             unmerged_game_ids: app_cfg.unmerged_game_ids,
             steamgriddb_nsfw: app_cfg.steamgriddb_nsfw,
@@ -898,6 +919,8 @@ pub fn export_local_device_state_with_dirs(
                 Some(default_theme_cfg)
             },
             api_keys,
+            console_profiles: portable_console_profiles,
+            console_active_profile_id: app_cfg.console_active_profile_id,
         }
     } else {
         PortableUIConfig {
@@ -940,9 +963,273 @@ pub fn export_local_device_state_with_dirs(
 
     atomic_write_json(&out_path, &payload)?;
 
+    let _ = export_local_achievements(db, sync_dir, &device_id, &payload.updated_at);
+
     let _ = prune_orphan_cloud_artwork(sync_dir);
 
     Ok(device_id)
+}
+
+fn export_local_achievements(
+    db: &Database,
+    sync_dir: &Path,
+    device_id: &str,
+    now_utc: &str,
+) -> Result<usize, String> {
+    let all_achievements = db.get_all_achievements()?;
+    if all_achievements.is_empty() {
+        return Ok(0);
+    }
+
+    let games_by_id: HashMap<String, Game> = db
+        .get_all_games()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|g| (g.id.clone(), g))
+        .collect();
+
+    let mut grouped: HashMap<String, Vec<Achievement>> = HashMap::new();
+    for ach in all_achievements {
+        grouped.entry(ach.game_id.clone()).or_default().push(ach);
+    }
+
+    let mut portable_games: Vec<PortableGameAchievements> = Vec::with_capacity(grouped.len());
+    for (game_id, mut list) in grouped {
+        list.sort_by(|a, b| a.api_name.cmp(&b.api_name));
+        let (source, source_id, title) = if let Some(g) = games_by_id.get(&game_id) {
+            (g.source.clone(), g.source_id.clone(), g.title.clone())
+        } else {
+            (String::new(), None, String::new())
+        };
+        portable_games.push(PortableGameAchievements {
+            game_id,
+            source,
+            source_id,
+            title,
+            achievements: list,
+        });
+    }
+    portable_games.sort_by(|a, b| a.game_id.cmp(&b.game_id));
+
+    let ach_dir = sync_dir.join("achievements");
+    let out_path = ach_dir.join(format!("{}.json", device_id));
+
+    // Skip rewriting if the actual achievement list is identical to what's already exported
+    // (avoids churning Google Drive uploads on every sync when achievements didn't change).
+    if let Ok(existing_str) = fs::read_to_string(&out_path) {
+        if let Ok(existing) = serde_json::from_str::<DeviceAchievementsPayload>(&existing_str) {
+            if let (Ok(a), Ok(b)) = (
+                serde_json::to_vec(&existing.games),
+                serde_json::to_vec(&portable_games),
+            ) {
+                if a == b {
+                    return Ok(portable_games.iter().map(|g| g.achievements.len()).sum());
+                }
+            }
+        }
+    }
+
+    let count: usize = portable_games.iter().map(|g| g.achievements.len()).sum();
+    let payload = DeviceAchievementsPayload {
+        device_id: device_id.to_string(),
+        updated_at: now_utc.to_string(),
+        games: portable_games,
+    };
+
+    atomic_write_json(&out_path, &payload)?;
+    Ok(count)
+}
+
+fn pick_earliest_unlock_time(a: Option<&str>, b: Option<&str>) -> Option<String> {
+    let ca = a.map(str::trim).filter(|s| !s.is_empty());
+    let cb = b.map(str::trim).filter(|s| !s.is_empty());
+    match (ca, cb) {
+        (None, None) => None,
+        (Some(x), None) => Some(x.to_string()),
+        (None, Some(y)) => Some(y.to_string()),
+        (Some(x), Some(y)) => match (parse_last_played_epoch(x), parse_last_played_epoch(y)) {
+            (Some(ex), Some(ey)) => {
+                if ey < ex {
+                    Some(y.to_string())
+                } else {
+                    Some(x.to_string())
+                }
+            }
+            (None, Some(_)) => Some(y.to_string()),
+            _ => Some(x.to_string()),
+        },
+    }
+}
+
+/// Merges peer devices' `achievements/*.json` using a Monotonic Set-Union CRDT:
+/// once an achievement is unlocked on any device, it remains unlocked across all devices
+/// while enriching missing metadata and measured global rarity percentages.
+fn import_peer_achievements(
+    db: &Database,
+    sync_dir: &Path,
+    current_device_id: &str,
+    local_games: &[Game],
+) -> usize {
+    let ach_dir = sync_dir.join("achievements");
+    if !ach_dir.is_dir() {
+        return 0;
+    }
+
+    let Ok(entries) = fs::read_dir(&ach_dir) else {
+        return 0;
+    };
+
+    let mut total_synced = 0usize;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(payload) = serde_json::from_str::<DeviceAchievementsPayload>(&content) else {
+            continue;
+        };
+        if payload.device_id == current_device_id {
+            continue;
+        }
+
+        for peer_game in payload.games {
+            if peer_game.achievements.is_empty() {
+                continue;
+            }
+
+            // Match peer achievement game to local game: Natural Key -> ID -> Title+Source
+            let matched = local_games.iter().find(|g| {
+                if let (Some(ref p_sid), Some(ref g_sid)) = (&peer_game.source_id, &g.source_id) {
+                    if !p_sid.is_empty()
+                        && !g_sid.is_empty()
+                        && !peer_game.source.is_empty()
+                        && g.source.eq_ignore_ascii_case(&peer_game.source)
+                        && g_sid.eq_ignore_ascii_case(p_sid)
+                    {
+                        return true;
+                    }
+                }
+                if g.id == peer_game.game_id {
+                    return true;
+                }
+                if !peer_game.source.is_empty()
+                    && !peer_game.title.trim().is_empty()
+                    && g.source.eq_ignore_ascii_case(&peer_game.source)
+                    && g.title.trim().eq_ignore_ascii_case(peer_game.title.trim())
+                {
+                    return true;
+                }
+                false
+            });
+
+            let Some(local_game) = matched else {
+                continue;
+            };
+
+            let existing_list = db.get_game_achievements(&local_game.id).unwrap_or_default();
+            let mut merged_map: HashMap<String, Achievement> = existing_list
+                .into_iter()
+                .map(|a| (a.api_name.clone(), a))
+                .collect();
+
+            let mut changed_count = 0usize;
+            for peer_ach in peer_game.achievements {
+                if let Some(local_ach) = merged_map.get_mut(&peer_ach.api_name) {
+                    let mut changed = false;
+
+                    // Monotonic unlock union: unlocked always wins
+                    if peer_ach.is_unlocked && !local_ach.is_unlocked {
+                        local_ach.is_unlocked = true;
+                        changed = true;
+                    }
+
+                    if local_ach.is_unlocked {
+                        let best_time = pick_earliest_unlock_time(
+                            local_ach.unlock_time.as_deref(),
+                            peer_ach.unlock_time.as_deref(),
+                        );
+                        if best_time != local_ach.unlock_time {
+                            local_ach.unlock_time = best_time;
+                            changed = true;
+                        }
+                    }
+
+                    // Prefer measured rarity (> 0.0) when local is unmeasured
+                    if local_ach.rarity_percentage <= 0.0 && peer_ach.rarity_percentage > 0.0 {
+                        local_ach.rarity_percentage = peer_ach.rarity_percentage;
+                        changed = true;
+                    }
+
+                    if local_ach.display_name.trim().is_empty()
+                        && !peer_ach.display_name.trim().is_empty()
+                    {
+                        local_ach.display_name = peer_ach.display_name;
+                        changed = true;
+                    }
+                    if local_ach
+                        .description
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .is_empty()
+                        && !peer_ach
+                            .description
+                            .as_deref()
+                            .unwrap_or("")
+                            .trim()
+                            .is_empty()
+                    {
+                        local_ach.description = peer_ach.description;
+                        changed = true;
+                    }
+                    if local_ach.icon_url.trim().is_empty()
+                        && !peer_ach.icon_url.trim().is_empty()
+                    {
+                        local_ach.icon_url = peer_ach.icon_url;
+                        changed = true;
+                    }
+                    if local_ach
+                        .icon_gray_url
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .is_empty()
+                        && !peer_ach
+                            .icon_gray_url
+                            .as_deref()
+                            .unwrap_or("")
+                            .trim()
+                            .is_empty()
+                    {
+                        local_ach.icon_gray_url = peer_ach.icon_gray_url;
+                        changed = true;
+                    }
+
+                    if changed {
+                        changed_count += 1;
+                    }
+                } else {
+                    let mut inserted = peer_ach;
+                    inserted.game_id = local_game.id.clone();
+                    merged_map.insert(inserted.api_name.clone(), inserted);
+                    changed_count += 1;
+                }
+            }
+
+            if changed_count > 0 {
+                let merged_vec: Vec<Achievement> = merged_map.into_values().collect();
+                if db.save_game_achievements(&local_game.id, &merged_vec).is_ok() {
+                    total_synced += changed_count;
+                }
+            }
+        }
+    }
+
+    total_synced
 }
 
 /// Synchronizes with the cloud directory using Two-Pass Tombstones, PN-Counter Playtime,
@@ -1215,11 +1502,17 @@ pub fn sync_cloud_directory_with_dirs(
                 let logo = resolve_peer_artwork(sync_dir, peer_game.logo_image.as_deref(), peer_appid, "logo");
                 let icon = resolve_peer_artwork(sync_dir, peer_game.icon_image.as_deref(), peer_appid, "icon");
 
+                let normalized_source = if peer_game.source.eq_ignore_ascii_case("RetroAchievements") {
+                    "Emulation".to_string()
+                } else {
+                    peer_game.source.clone()
+                };
+
                 let new_game = Game {
                     id: peer_game.id.clone(),
                     title: peer_game.title.clone(),
                     sorting_title: peer_game.sorting_title.clone(),
-                    source: peer_game.source.clone(),
+                    source: normalized_source,
                     source_id: peer_game.source_id.clone(),
                     install_directory: None,
                     executable_path: None,
@@ -1274,6 +1567,7 @@ pub fn sync_cloud_directory_with_dirs(
                         peer_game.last_played_device_id.as_deref(),
                         &current_device_id,
                     ),
+                    needs_update: false,
                 };
 
                 let _ = db.save_game_exact(&new_game);
@@ -1282,6 +1576,10 @@ pub fn sync_cloud_directory_with_dirs(
             }
         }
     }
+
+    // 3b. Pass 2b: Monotonic Set-Union CRDT Achievement Sync
+    let achievements_synced =
+        import_peer_achievements(db, sync_dir, &current_device_id, &local_games);
 
     // 4. Pass 3: Themes & Plugins Package + Configuration Sync (run BEFORE UI config so active_theme_id exists on disk)
     if is_sync_extensions_enabled(db) {
@@ -1597,6 +1895,7 @@ pub fn sync_cloud_directory_with_dirs(
             if peer_ui.close_to_tray.is_some() { cfg.close_to_tray = peer_ui.close_to_tray; }
             if peer_ui.trailer_autoplay.is_some() { cfg.trailer_autoplay = peer_ui.trailer_autoplay; }
             if peer_ui.trailer_muted.is_some() { cfg.trailer_muted = peer_ui.trailer_muted; }
+            if peer_ui.trailer_volume.is_some() { cfg.trailer_volume = peer_ui.trailer_volume; }
             if peer_ui.merge_duplicates.is_some() { cfg.merge_duplicates = peer_ui.merge_duplicates; }
             if peer_ui.unmerged_game_ids.is_some() { cfg.unmerged_game_ids = peer_ui.unmerged_game_ids.clone(); }
             if peer_ui.steamgriddb_nsfw.is_some() { cfg.steamgriddb_nsfw = peer_ui.steamgriddb_nsfw; }
@@ -1608,6 +1907,30 @@ pub fn sync_cloud_directory_with_dirs(
             if peer_ui.cloud_sync_on_startup.is_some() { cfg.cloud_sync_on_startup = peer_ui.cloud_sync_on_startup; }
             if peer_ui.cloud_sync_on_game_exit.is_some() { cfg.cloud_sync_on_game_exit = peer_ui.cloud_sync_on_game_exit; }
             if peer_ui.cloud_save_retention_count.is_some() { cfg.cloud_save_retention_count = peer_ui.cloud_save_retention_count; }
+            if let Some(ref peer_profiles) = peer_ui.console_profiles {
+                if !peer_profiles.is_empty() {
+                    cfg.console_profiles = Some(
+                        peer_profiles
+                            .iter()
+                            .cloned()
+                            .map(|mut p| {
+                                if let Some(resolved) = resolve_peer_artwork(
+                                    sync_dir,
+                                    p.avatar_url.as_deref(),
+                                    None,
+                                    "icon",
+                                ) {
+                                    p.avatar_url = Some(resolved);
+                                }
+                                p
+                            })
+                            .collect(),
+                    );
+                }
+            }
+            if peer_ui.console_active_profile_id.is_some() {
+                cfg.console_active_profile_id = peer_ui.console_active_profile_id.clone();
+            }
 
             if let Some(ref def_theme_cfg) = peer_ui.default_theme_config {
                 if let Ok(json) = serde_json::to_string(def_theme_cfg) {
@@ -1637,6 +1960,52 @@ pub fn sync_cloud_directory_with_dirs(
 
             let _ = db.save_app_config_from_sync(&cfg, &peer_ui.ui_updated_at);
             settings_synced = true;
+        }
+    }
+
+    // Backfill customized Console Mode profiles from peers if local device has none configured yet
+    if sync_settings {
+        let mut cfg = db.get_app_config().unwrap_or_default();
+        let local_profiles_empty = cfg
+            .console_profiles
+            .as_ref()
+            .map(|list| list.is_empty())
+            .unwrap_or(true);
+        if local_profiles_empty {
+            if let Some(peer_ui) = newest_peer_ui.or_else(|| {
+                peer_payloads
+                    .iter()
+                    .map(|p| &p.ui_config)
+                    .find(|u| u.console_profiles.as_ref().map(|l| !l.is_empty()).unwrap_or(false))
+            }) {
+                if let Some(ref peer_profiles) = peer_ui.console_profiles {
+                    if !peer_profiles.is_empty() {
+                        cfg.console_profiles = Some(
+                            peer_profiles
+                                .iter()
+                                .cloned()
+                                .map(|mut p| {
+                                    if let Some(resolved) = resolve_peer_artwork(
+                                        sync_dir,
+                                        p.avatar_url.as_deref(),
+                                        None,
+                                        "icon",
+                                    ) {
+                                        p.avatar_url = Some(resolved);
+                                    }
+                                    p
+                                })
+                                .collect(),
+                        );
+                        if cfg.console_active_profile_id.is_none() {
+                            cfg.console_active_profile_id =
+                                peer_ui.console_active_profile_id.clone();
+                        }
+                        let _ = db.save_app_config_from_sync(&cfg, "");
+                        settings_synced = true;
+                    }
+                }
+            }
         }
     }
 
@@ -1707,6 +2076,9 @@ pub fn sync_cloud_directory_with_dirs(
     let _ = db.set_setting("cloud_sync_last_time", &now_utc);
 
     let mut details = vec![format!("{} games merged", games_pulled)];
+    if achievements_synced > 0 {
+        details.push(format!("{} achievements synced", achievements_synced));
+    }
     if games_deleted > 0 {
         details.push(format!("{} deletions pruned", games_deleted));
     }
@@ -1722,6 +2094,7 @@ pub fn sync_cloud_directory_with_dirs(
         games_pulled,
         games_pushed,
         games_deleted,
+        achievements_synced,
         extensions_synced,
         settings_synced,
         peer_devices_count,
@@ -1758,6 +2131,15 @@ pub fn prune_orphan_cloud_artwork(sync_dir: &Path) -> Result<usize, String> {
                         for g in payload.games {
                             for opt in [&g.cover_image, &g.background_image, &g.logo_image, &g.icon_image] {
                                 if let Some(uri) = opt {
+                                    if uri.starts_with("custom://") {
+                                        active_custom_files.insert(uri[9..].to_string());
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(profiles) = payload.ui_config.console_profiles {
+                            for p in profiles {
+                                if let Some(uri) = p.avatar_url {
                                     if uri.starts_with("custom://") {
                                         active_custom_files.insert(uri[9..].to_string());
                                     }
@@ -1880,6 +2262,49 @@ pub fn get_peer_devices(
     Ok(peers)
 }
 
+/// Executes a full cloud sync for whichever provider is currently active (`folder` or `gdrive`).
+pub async fn sync_active_cloud(db: &Database) -> Result<SyncSummary, String> {
+    sync_active_cloud_with_progress(db, |_, _, _| {}).await
+}
+
+pub async fn sync_active_cloud_with_progress(
+    db: &Database,
+    on_progress: impl Fn(&str, usize, usize) + Send + Sync + Clone + 'static,
+) -> Result<SyncSummary, String> {
+    let status = get_cloud_sync_status(db)?;
+    if !status.enabled {
+        return Err("Cloud sync is not enabled".to_string());
+    }
+
+    if status.provider == "gdrive" {
+        if !status.gdrive_connected {
+            return Err("Google Drive is not connected. Please sign in first.".to_string());
+        }
+        let mirror_dir = gdrive::get_gdrive_mirror_dir();
+        let prog_dl = on_progress.clone();
+        gdrive::pull_from_gdrive_with_progress(db, move |done, total| {
+            prog_dl("downloading", done, total);
+        })
+        .await?;
+        on_progress("merging", 0, 0);
+        let summary = sync_cloud_directory(db, &mirror_dir)?;
+        let prog_ul = on_progress.clone();
+        gdrive::push_to_gdrive_with_progress(db, move |done, total| {
+            prog_ul("uploading", done, total);
+        })
+        .await?;
+        return Ok(summary);
+    }
+
+    if !status.is_folder_valid {
+        return Err("Cloud sync folder is invalid or unmounted".to_string());
+    }
+    let folder = status
+        .folder_path
+        .ok_or_else(|| "No sync folder configured".to_string())?;
+    sync_cloud_directory(db, &PathBuf::from(folder))
+}
+
 /// Retrieves the current cloud sync status
 pub fn get_cloud_sync_status(
     db: &Database,
@@ -1892,24 +2317,43 @@ pub fn get_cloud_sync_status(
         .flatten()
         .unwrap_or_else(|| "0".to_string());
     let enabled = enabled_str == "1" || enabled_str.eq_ignore_ascii_case("true");
-    let folder_path = db.get_setting("cloud_sync_folder_path").ok().flatten();
+    let provider = gdrive::get_active_provider(db);
+    let gdrive_connected = gdrive::is_gdrive_connected(db);
+    let gdrive_email = gdrive::get_gdrive_email(db);
     let last_sync_time = db.get_setting("cloud_sync_last_time").ok().flatten();
 
     let mut peer_count = 0;
     let mut is_folder_valid = false;
-
-    if let Some(ref path_str) = folder_path {
-        let p = Path::new(path_str);
-        if p.exists() && p.is_dir() {
-            is_folder_valid = true;
-            if let Ok(peers) = get_peer_devices(db, p) {
-                peer_count = peers.iter().filter(|peer| !peer.is_current_device).count();
+    let folder_path = if provider == "gdrive" {
+        if gdrive_connected {
+            let mirror = gdrive::get_gdrive_mirror_dir();
+            is_folder_valid = mirror.exists() && mirror.is_dir();
+            if is_folder_valid {
+                if let Ok(peers) = get_peer_devices(db, &mirror) {
+                    peer_count = peers.iter().filter(|peer| !peer.is_current_device).count();
+                }
+            }
+            Some(mirror.to_string_lossy().to_string())
+        } else {
+            None
+        }
+    } else {
+        let configured = db.get_setting("cloud_sync_folder_path").ok().flatten();
+        if let Some(ref path_str) = configured {
+            let p = Path::new(path_str);
+            if p.exists() && p.is_dir() {
+                is_folder_valid = true;
+                if let Ok(peers) = get_peer_devices(db, p) {
+                    peer_count = peers.iter().filter(|peer| !peer.is_current_device).count();
+                }
             }
         }
-    }
+        configured
+    };
 
     Ok(CloudSyncStatus {
         enabled,
+        provider,
         folder_path,
         device_id,
         device_name,
@@ -1919,6 +2363,8 @@ pub fn get_cloud_sync_status(
         sync_settings: is_sync_settings_enabled(db),
         sync_extensions: is_sync_extensions_enabled(db),
         sync_api_keys: is_sync_api_keys_enabled(db),
+        gdrive_connected,
+        gdrive_email,
     })
 }
 
@@ -2205,6 +2651,113 @@ mod tests {
         let b_after_local = db_b.get_game_by_id("local_celeste").unwrap().unwrap();
         assert!(!b_after_local.played_on_other_device);
         assert_eq!(b_after_local.last_played_device_id.as_deref(), Some(dev_b.as_str()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_cross_device_achievements_crdt_sync() {
+        let root = create_temp_test_env("ach_crdt_sync");
+        let sync_dir = root.join("sync");
+        let themes_a = root.join("themes_a");
+        let plugins_a = root.join("plugins_a");
+        let themes_b = root.join("themes_b");
+        let plugins_b = root.join("plugins_b");
+        fs::create_dir_all(&sync_dir).unwrap();
+        fs::create_dir_all(&themes_a).unwrap();
+        fs::create_dir_all(&plugins_a).unwrap();
+        fs::create_dir_all(&themes_b).unwrap();
+        fs::create_dir_all(&plugins_b).unwrap();
+
+        let db_a = Database::new_at_path(&root.join("a.db")).unwrap();
+        let db_b = Database::new_at_path(&root.join("b.db")).unwrap();
+
+        // Device A has Terraria with 2 achievements (1 unlocked, 1 locked)
+        let terraria_a = Game {
+            id: "steam_105600".to_string(),
+            title: "Terraria".to_string(),
+            source: "Steam".to_string(),
+            source_id: Some("105600".to_string()),
+            is_installed: true,
+            ..Default::default()
+        };
+        db_a.save_game_exact(&terraria_a).unwrap();
+        db_a.save_game_achievements(
+            "steam_105600",
+            &[
+                Achievement {
+                    game_id: "steam_105600".to_string(),
+                    api_name: "TIMBER".to_string(),
+                    display_name: "Timber!!".to_string(),
+                    description: Some("Chop down your first tree.".to_string()),
+                    icon_url: "https://example.com/timber.png".to_string(),
+                    icon_gray_url: Some("https://example.com/timber_gray.png".to_string()),
+                    is_unlocked: true,
+                    unlock_time: Some("2025-04-10T12:00:00Z".to_string()),
+                    rarity_percentage: 82.4,
+                    is_secret: false,
+                },
+                Achievement {
+                    game_id: "steam_105600".to_string(),
+                    api_name: "SUPREME_HELPER".to_string(),
+                    display_name: "Supreme Helper Minion!".to_string(),
+                    description: Some("Complete 200 fishing quests.".to_string()),
+                    icon_url: "https://example.com/fish.png".to_string(),
+                    icon_gray_url: None,
+                    is_unlocked: false,
+                    unlock_time: None,
+                    rarity_percentage: 2.1,
+                    is_secret: false,
+                },
+            ],
+        )
+        .unwrap();
+
+        // Device A exports -> Fresh Device B syncs (zero storefront logins on B)
+        export_local_device_state_with_dirs(&db_a, &sync_dir, Some(&themes_a), Some(&plugins_a))
+            .unwrap();
+        let summary =
+            sync_cloud_directory_with_dirs(&db_b, &sync_dir, Some(&themes_b), Some(&plugins_b))
+                .unwrap();
+
+        assert!(summary.success);
+        assert_eq!(summary.achievements_synced, 2);
+
+        let b_achs = db_b.get_game_achievements("steam_105600").unwrap();
+        assert_eq!(b_achs.len(), 2);
+        let b_timber = b_achs.iter().find(|a| a.api_name == "TIMBER").unwrap();
+        assert!(b_timber.is_unlocked);
+        assert_eq!(b_timber.unlock_time.as_deref(), Some("2025-04-10T12:00:00Z"));
+        assert!((b_timber.rarity_percentage - 82.4).abs() < 0.01);
+
+        // Device B unlocks SUPREME_HELPER -> syncs back to Device A monotonically
+        let mut b_updated = b_achs.clone();
+        for a in &mut b_updated {
+            if a.api_name == "SUPREME_HELPER" {
+                a.is_unlocked = true;
+                a.unlock_time = Some("2026-01-15T18:30:00Z".to_string());
+            }
+        }
+        db_b.save_game_achievements("steam_105600", &b_updated)
+            .unwrap();
+        export_local_device_state_with_dirs(&db_b, &sync_dir, Some(&themes_b), Some(&plugins_b))
+            .unwrap();
+        let summary_a =
+            sync_cloud_directory_with_dirs(&db_a, &sync_dir, Some(&themes_a), Some(&plugins_a))
+                .unwrap();
+
+        assert!(summary_a.achievements_synced >= 1);
+        let a_achs_after = db_a.get_game_achievements("steam_105600").unwrap();
+        assert!(a_achs_after.iter().all(|a| a.is_unlocked));
+
+        // Verify HunterProfile score matches identically across both devices
+        let games_a = db_a.get_all_games().unwrap();
+        let games_b = db_b.get_all_games().unwrap();
+        let profile_a = db_a.get_hunter_profile(&games_a).unwrap();
+        let profile_b = db_b.get_hunter_profile(&games_b).unwrap();
+        assert_eq!(profile_a.level, profile_b.level);
+        assert_eq!(profile_a.total_score, profile_b.total_score);
+        assert_eq!(profile_a.unlocked_achievements_count, 2);
 
         let _ = fs::remove_dir_all(&root);
     }

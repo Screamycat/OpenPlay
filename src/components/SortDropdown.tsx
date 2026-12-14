@@ -89,23 +89,23 @@ export const SortDropdown: React.FC<SortDropdownProps> = ({
         type="button"
         data-gamepad-popover-trigger="true"
         onClick={() => setIsOpen((prev) => !prev)}
-        className={`flex items-center space-x-2 px-2.5 py-1.5 rounded-lg border transition-all text-xs cursor-pointer select-none ${
+        className={`flex items-center space-x-1 lg:space-x-2 px-2 lg:px-2.5 py-1.5 rounded-lg border transition-all text-[11px] lg:text-xs cursor-pointer select-none whitespace-nowrap ${
           isOpen
             ? "bg-white/15 text-white border-white/20 shadow-sm"
             : "bg-black/40 hover:bg-white/10 text-zinc-300 hover:text-white border-white/10"
         }`}
       >
-        <ArrowUpDown className="w-3.5 h-3.5 text-zinc-400" />
-        <span className="font-medium text-xs">
-          Sort: {activeSortLabel}
+        <ArrowUpDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+        <span className="font-medium text-[11px] lg:text-xs hidden md:inline">
+          <span className="hidden lg:inline">Sort: </span>{activeSortLabel}
         </span>
         {groupBy !== "none" && (
-          <span className="px-1.5 py-0.2 bg-white/10 text-zinc-300 rounded text-[10px] font-mono border border-white/10">
+          <span className="px-1.5 py-0.2 bg-white/10 text-zinc-300 rounded text-[10px] font-mono border border-white/10 hidden lg:inline">
             Grouped
           </span>
         )}
         <ChevronDown
-          className={`w-3.5 h-3.5 text-zinc-500 transition-transform duration-200 ${
+          className={`w-3.5 h-3.5 text-zinc-500 transition-transform duration-200 shrink-0 ${
             isOpen ? "rotate-180 text-white" : ""
           }`}
         />

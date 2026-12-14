@@ -140,7 +140,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
             <img
               src="/OpenPlayIcon.svg"
               alt="OpenPlay"
-              className="w-5 h-5 invert filter drop-shadow-[0_0_8px_rgba(168,85,247,0.4)]"
+              className="w-5 h-5 openplay-icon-white"
             />
             <span className="font-extrabold text-sm text-white tracking-wide">
               OpenPlay
@@ -157,7 +157,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
         </div>
 
         {/* Navigation Items */}
-        <div data-theme-part="drawer-menu" className="p-3 space-y-1.5 text-xs">
+        <div data-theme-part="drawer-menu" className="flex-1 min-h-0 overflow-y-auto lg:overflow-visible p-3 space-y-1.5 text-xs">
           {/* Library Button */}
           <button
             onClick={() => {
@@ -264,16 +264,16 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
               </div>
               <ChevronRight
                 className={`w-3.5 h-3.5 text-zinc-500 transition-transform duration-200 ${
-                  isFlyoutVisible ? "rotate-90 sm:rotate-0 sm:translate-x-0.5 text-white" : "group-hover:text-zinc-300"
+                  isFlyoutVisible ? "rotate-90 lg:rotate-0 lg:translate-x-0.5 text-white" : "group-hover:text-zinc-300"
                 }`}
               />
             </button>
 
-            {/* Submenu Flyout (Neutral Smoked Dark Glass) */}
+            {/* Submenu: Inline scrollable accordion on compact screens (< lg), original side flyout on desktop (>= lg) */}
             {isFlyoutVisible && (
               <div
                 data-gamepad-submenu="true"
-                className="absolute left-full top-0 ml-2 w-72 theme-panel-surface backdrop-blur-2xl border border-white/10 rounded-2xl shadow-[0_16px_48px_rgba(0,0,0,0.8)] p-2.5 z-50 flex flex-col space-y-1 text-zinc-200 animate-in fade-in slide-in-from-left-2 duration-150"
+                className="mt-1.5 lg:mt-0 lg:absolute lg:left-full lg:top-0 lg:ml-2 w-full lg:w-72 theme-panel-surface backdrop-blur-2xl border border-white/10 rounded-2xl shadow-[0_16px_48px_rgba(0,0,0,0.8)] p-2 lg:p-2.5 z-50 flex flex-col space-y-1 text-zinc-200 animate-in fade-in lg:slide-in-from-left-2 duration-150"
               >
                 <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-zinc-500 flex items-center justify-between">
                   <span>Refresh Options</span>

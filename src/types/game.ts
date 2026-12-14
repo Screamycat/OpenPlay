@@ -16,6 +16,8 @@ export interface GameAction {
   arguments?: string;
   working_dir?: string;
   is_primary?: boolean;
+  platform?: "android" | "linux" | "windows" | "macos" | string;
+  emulator_id?: string;
 }
 
 export interface Game {
@@ -72,5 +74,6 @@ export interface Game {
   cloud_save_retention_override?: number | null;
   last_played_device_id?: string;
   played_on_other_device?: boolean;
+  needs_update?: boolean;
   sibling_games?: Game[];
 }

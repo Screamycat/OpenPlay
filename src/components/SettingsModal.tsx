@@ -33,6 +33,7 @@ import {
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { isAndroidPlatform } from "../utils/ipc";
 import { getCurrentWindow, DisplayInfo, AudioOutputInfo, getVersion } from "../utils/ipc";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { AppConfig, DEFAULT_APP_CONFIG, RunnerInfo } from "../types/config";
@@ -48,6 +49,7 @@ import { ControllerGlyph } from "./gamepad/ControllerGlyph";
 import { PlayniteBackupTab } from "./library/PlayniteBackupTab";
 import { OpenPlayBackupTab } from "./library/OpenPlayBackupTab";
 import { CloudSyncSettingsCard } from "./library/CloudSyncSettingsCard";
+import { AndroidConsoleOverlayCard } from "./settings/AndroidConsoleOverlayCard";
 import { formatFileSize } from "../utils/image";
 import { UpdateCheckResult, UpdateProgressPayload } from "../types/update";
 import { ThemeInfo } from "../types/themes";
@@ -106,6 +108,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     ...initialConfig,
   });
   const [showSgdbKey, setShowSgdbKey] = useState(false);
+  const [bottomScreenEnabled, setBottomScreenEnabled] = useState<boolean>(
+    () => localStorage.getItem("openplay_android_bottom_screen") !== "0"
+  );
   const [showIgdbSecret, setShowIgdbSecret] = useState(false);
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
   const [audioOutputs, setAudioOutputs] = useState<AudioOutputInfo[]>([]);
@@ -402,17 +407,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const navItems = [
+  const isAndroid = isAndroidPlatform();
+  const navItems: Array<{
+    id: SettingsTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
     { id: "general", label: "General", icon: Sliders },
     { id: "appearance", label: "Appearance", icon: Palette },
     { id: "playback", label: "Playback & Media", icon: PlaySquare },
     { id: "controller", label: "Controller", icon: Gamepad2 },
     { id: "console", label: "Console Mode", icon: Tv },
-    { id: "linux", label: "Linux", icon: Terminal },
+    ...(!isAndroid ? [{ id: "linux" as const, label: "Linux", icon: Terminal }] : []),
     { id: "apis", label: "APIs & Services", icon: KeyRound },
     { id: "backup", label: "Backups & Data", icon: Archive },
     { id: "about", label: "About OpenPlay", icon: Info },
-  ] as const;
+  ];
 
   if (!isOpen) return null;
 
@@ -421,16 +431,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       id="openplay-settings-modal"
       onClick={onClose}
       data-theme-part="settings-modal"
-      className="openplay-system-modal fixed inset-0 z-50 theme-modal-backdrop flex items-center justify-center p-4 select-none animate-in fade-in duration-150"
+      className="openplay-system-modal fixed inset-0 z-50 theme-modal-backdrop flex items-center justify-center p-2 sm:p-4 select-none animate-in fade-in duration-150"
     >
       <div
         onClick={(e) => e.stopPropagation()}
         data-theme-part="modal-container"
         data-gamepad-zone="modal"
-        className="theme-modal-container rounded-2xl w-full max-w-4xl h-[620px] max-h-[90vh] flex flex-col overflow-hidden text-zinc-200"
+        className="theme-modal-container rounded-2xl w-full max-w-4xl h-[94vh] lg:h-[620px] max-h-[94vh] lg:max-h-[90vh] flex flex-col overflow-hidden text-zinc-200"
       >
         {/* Header */}
-        <div className="h-14 px-5 border-b border-white/10 flex items-center justify-between bg-white/[0.02] shrink-0">
+        <div className="h-12 lg:h-14 px-4 lg:px-5 border-b border-white/10 flex items-center justify-between bg-white/[0.02] shrink-0">
           <div className="flex items-center space-x-2.5">
             <Sliders className="w-4 h-4 text-zinc-400" />
             <h2 className="text-sm font-bold text-white tracking-wide uppercase">
@@ -495,33 +505,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <div className="space-y-3 bg-white/[0.02] border border-white/5 rounded-xl p-4">
-                  {/* Launch on Startup */}
-                  <label className="flex items-center justify-between cursor-pointer group">
-                    <div className="space-y-0.5">
-                      <div className="font-semibold text-zinc-200 group-hover:text-white transition-colors">
-                        Launch on System Startup
-                      </div>
-                      <div className="text-[11px] text-zinc-500">
-                        Start OpenPlay automatically when logging into your computer.
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={formConfig.launch_on_startup ?? false}
-                      onChange={async (e) => {
-                        const checked = e.target.checked;
-                        try {
-                          await invoke("set_autostart", { enabled: checked });
-                        } catch (err) {
-                          console.error("Failed to update autostart setting:", err);
-                        }
-                        updateField("launch_on_startup", checked);
-                      }}
-                      className="w-4 h-4 rounded bg-zinc-800 border-zinc-700 text-white accent-white cursor-pointer"
-                    />
-                  </label>
+                  {/* Launch on Startup (Desktop only) */}
+                  {!isAndroid && (
+                    <>
+                      <label className="flex items-center justify-between cursor-pointer group">
+                        <div className="space-y-0.5 pr-4">
+                          <div className="font-semibold text-zinc-200 group-hover:text-white transition-colors">
+                            Launch on System Startup
+                          </div>
+                          <div className="text-[11px] text-zinc-500">
+                            Start OpenPlay automatically when logging into your computer.
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={formConfig.launch_on_startup ?? false}
+                          onChange={async (e) => {
+                            const checked = e.target.checked;
+                            try {
+                              await invoke("set_autostart", { enabled: checked });
+                            } catch (err) {
+                              console.error("Failed to update autostart setting:", err);
+                            }
+                            updateField("launch_on_startup", checked);
+                          }}
+                          className="w-4 h-4 rounded bg-zinc-800 border-zinc-700 text-white accent-white cursor-pointer"
+                        />
+                      </label>
 
-                  <div className="border-t border-white/5" />
+                      <div className="border-t border-white/5" />
+                    </>
+                  )}
 
                   {/* Sync All Libraries on Startup */}
                   <label className="flex items-center justify-between cursor-pointer group">
@@ -681,6 +695,43 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     Control the appearance, geometry, and visual style of the active theme.
                   </p>
                 </div>
+
+                {/* Android Dual-Screen Handheld Bottom Display Showcase Toggle (ON by default) */}
+                {isAndroidPlatform() && (
+                  <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 flex items-center justify-between gap-4">
+                    <div className="space-y-0.5 pr-4">
+                      <div className="font-semibold text-zinc-100 text-xs">
+                        Bottom Screen Showcase (Dual-Screen Handhelds)
+                      </div>
+                      <div className="text-[11px] text-zinc-400">
+                        Display the selected game&apos;s dimmed artwork with radial vignette and drifting title logo on Screen-2 while handheld (adds diagonal stripes in Console Mode).
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const curr = localStorage.getItem("openplay_android_bottom_screen") !== "0";
+                        const next = !curr;
+                        try {
+                          localStorage.setItem("openplay_android_bottom_screen", next ? "1" : "0");
+                        } catch {}
+                        window.dispatchEvent(
+                          new CustomEvent("openplay-bottom-screen-toggle", { detail: { enabled: next } })
+                        );
+                        setBottomScreenEnabled(next);
+                      }}
+                      className={`w-11 h-6 rounded-full transition-colors p-0.5 shrink-0 cursor-pointer ${
+                        bottomScreenEnabled ? "theme-accent-bg" : "bg-zinc-700"
+                      }`}
+                    >
+                      <div
+                        className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                          bottomScreenEnabled ? "translate-x-5" : "translate-x-0"
+                        }`}
+                      />
+                    </button>
+                  </div>
+                )}
 
                 {/* Active Theme Hero Card */}
                 {activeTheme && (
@@ -1002,6 +1053,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="w-4 h-4 rounded bg-zinc-800 border-zinc-700 text-white accent-white cursor-pointer"
                     />
                   </label>
+
+                  <div className="border-t border-white/5" />
+
+                  {/* Default Trailer Volume */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <div className="space-y-0.5">
+                        <div className="font-semibold text-zinc-200">
+                          Default Trailer Volume
+                        </div>
+                        <div className="text-[11px] text-zinc-500">
+                          Automatically set the volume level for all game trailers.
+                        </div>
+                      </div>
+                      <span className="text-xs font-mono font-bold text-white tabular-nums px-2 py-0.5 rounded-md bg-white/[0.06] border border-white/10">
+                        {formConfig.trailer_volume ?? 50}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={formConfig.trailer_volume ?? 50}
+                      onChange={(e) => updateField("trailer_volume", Number(e.target.value))}
+                      className="w-full h-1.5 rounded-lg appearance-none bg-white/10 accent-white cursor-pointer"
+                    />
+                  </div>
                 </div>
               </div>
             )}
@@ -1627,6 +1706,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </p>
                 </div>
 
+                {isAndroidPlatform() && <AndroidConsoleOverlayCard />}
+
                 {/* Startup & Display Target */}
                 <div className="space-y-3 bg-white/[0.02] border border-white/5 rounded-xl p-4">
                   <label className="flex items-center justify-between cursor-pointer group">
@@ -1786,6 +1867,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="w-4 h-4 rounded bg-zinc-800 border-zinc-700 text-white accent-white cursor-pointer"
                     />
                   </label>
+
+                  <div className="border-t border-white/5" />
+
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="space-y-0.5 pr-4">
+                      <div className="font-semibold text-zinc-200">
+                        Default Home Layout
+                      </div>
+                      <div className="text-[11px] text-zinc-500">
+                        Choose whether Console Mode opens in Carousel or Grid view first.
+                      </div>
+                    </div>
+                    <div className="inline-flex rounded-xl bg-black/40 border border-white/10 p-0.5 shrink-0">
+                      {(["carousel", "grid"] as const).map((mode) => {
+                        const active = (formConfig.console_default_home_view || "carousel") === mode;
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => updateField("console_default_home_view", mode)}
+                            className={`px-3 py-1 rounded-lg text-xs font-semibold capitalize transition-all cursor-pointer ${
+                              active
+                                ? "bg-white text-slate-950 shadow-sm"
+                                : "text-zinc-400 hover:text-white"
+                            }`}
+                          >
+                            {mode}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
 
                 {/* Custom Boot & Login Videos */}
@@ -2131,7 +2244,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <img
                           src="/OpenPlayIcon.svg"
                           alt="OpenPlay"
-                          className="w-full h-full invert filter drop-shadow-[0_0_8px_rgba(168,85,247,0.4)]"
+                          className="w-full h-full openplay-icon-white"
                         />
                       </div>
                       <div>

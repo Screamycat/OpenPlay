@@ -316,29 +316,29 @@ export const ConsoleProfileScreen: React.FC<ConsoleProfileScreenProps> = ({
 
       {/* Safe-Zone Foreground Container */}
       <div
-        className="relative z-10 flex-1 flex flex-col w-full mx-auto px-8 md:px-14 py-8"
+        className="relative z-10 flex-1 min-h-0 flex flex-col w-full mx-auto px-4 py-3 lg:px-14 lg:py-8 overflow-y-auto lg:overflow-hidden"
         style={{ maxWidth: "var(--console-safe-width, 2200px)" }}
       >
         {/* Top Bar */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center space-x-3">
+        <div className="flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center space-x-2 lg:space-x-3">
             <div
-              className="w-9 h-9 rounded-xl flex items-center justify-center border border-white/15 bg-white/5"
+              className="w-7 h-7 lg:w-9 lg:h-9 rounded-lg lg:rounded-xl flex items-center justify-center border border-white/15 bg-white/5"
               style={{ color: "var(--console-accent, #38bdf8)" }}
             >
-              <Gamepad2 className="w-5 h-5" />
+              <Gamepad2 className="w-4 h-4 lg:w-5 lg:h-5" />
             </div>
             <div>
-              <div className="text-sm font-black tracking-[0.2em] uppercase text-white">
+              <div className="text-xs lg:text-sm font-black tracking-[0.2em] uppercase text-white">
                 OPENPLAY
               </div>
-              <div className="text-[11px] text-white/45 tracking-wider uppercase">
+              <div className="text-[9.5px] lg:text-[11px] text-white/45 tracking-wider uppercase">
                 Console Mode
               </div>
             </div>
           </div>
 
-          <div className="flex items-center space-x-2.5">
+          <div className="flex items-center space-x-1.5 lg:space-x-2.5">
             {onChangeLoginBgVideo && (
               <button
                 type="button"
@@ -347,14 +347,14 @@ export const ConsoleProfileScreen: React.FC<ConsoleProfileScreenProps> = ({
                   playConfirm();
                   setShowBgPickerModal(true);
                 }}
-                className="flex items-center space-x-2 px-3.5 py-2 rounded-full bg-white/[0.06] hover:bg-white/[0.14] border border-white/10 text-xs font-semibold text-white/80 hover:text-white transition-all cursor-pointer"
+                className="flex items-center space-x-1.5 lg:space-x-2 px-2.5 py-1.5 lg:px-3.5 lg:py-2 rounded-full bg-white/[0.06] hover:bg-white/[0.14] border border-white/10 text-[11px] lg:text-xs font-semibold text-white/80 hover:text-white transition-all cursor-pointer"
                 title="Choose Login Background Video"
               >
                 <Film className="w-3.5 h-3.5" />
                 <span>Backdrop</span>
               </button>
             )}
-            <span className="text-sm font-semibold text-white/75 tabular-nums px-3 py-1.5 rounded-full bg-white/[0.05] border border-white/10">
+            <span className="text-xs lg:text-sm font-semibold text-white/75 tabular-nums px-2.5 py-1 lg:px-3 lg:py-1.5 rounded-full bg-white/[0.05] border border-white/10">
               {nowTime}
             </span>
             <button
@@ -364,7 +364,7 @@ export const ConsoleProfileScreen: React.FC<ConsoleProfileScreenProps> = ({
                 playBack();
                 onExitConsoleMode();
               }}
-              className="flex items-center space-x-2 px-4 py-2 rounded-full bg-white/[0.06] hover:bg-white/[0.14] border border-white/10 text-xs font-semibold text-white/80 hover:text-white transition-all cursor-pointer"
+              className="flex items-center space-x-1.5 lg:space-x-2 px-2.5 py-1.5 lg:px-4 lg:py-2 rounded-full bg-white/[0.06] hover:bg-white/[0.14] border border-white/10 text-[11px] lg:text-xs font-semibold text-white/80 hover:text-white transition-all cursor-pointer"
             >
               <Monitor className="w-3.5 h-3.5" />
               <span>Desktop Mode</span>
@@ -373,17 +373,17 @@ export const ConsoleProfileScreen: React.FC<ConsoleProfileScreenProps> = ({
         </div>
 
         {/* Center Profile Selection Stage */}
-        <div className="flex-1 flex flex-col items-center justify-center py-8">
-          <div className="text-center mb-10 animate-in fade-in slide-in-from-bottom-2 duration-500">
-            <h1 className="text-3xl md:text-4xl font-bold tracking-tight text-white">
+        <div className="flex-1 flex flex-col items-center justify-center py-2 lg:py-8">
+          <div className="text-center mb-4 lg:mb-10 animate-in fade-in slide-in-from-bottom-2 duration-500">
+            <h1 className="text-xl lg:text-4xl font-bold tracking-tight text-white">
               Who&apos;s playing?
             </h1>
-            <p className="text-sm text-white/50 mt-2">
+            <p className="text-xs lg:text-sm text-white/50 mt-1 lg:mt-2">
               Choose a local profile to enter your library
             </p>
           </div>
 
-          <div className="flex flex-wrap items-start justify-center gap-8 md:gap-10 max-w-5xl">
+          <div className="flex flex-wrap items-start justify-center gap-6 lg:gap-10 max-w-5xl">
             {profiles.map((profile) => {
               const avatarSrc = resolveImageSrc(profile.avatar_url || undefined);
               const isLastActive = profile.id === activeProfileId;
@@ -398,7 +398,7 @@ export const ConsoleProfileScreen: React.FC<ConsoleProfileScreenProps> = ({
                     data-console-default-focus={isLastActive ? "true" : undefined}
                     onMouseEnter={() => playNavTick()}
                     onClick={() => handleSelectProfileSmooth(profile)}
-                    className="relative w-36 h-36 md:w-44 md:h-44 rounded-full p-1.5 transition-all duration-200 cursor-pointer hover:scale-105 focus:outline-none"
+                    className="relative w-24 h-24 lg:w-44 lg:h-44 rounded-full p-1 lg:p-1.5 transition-all duration-200 cursor-pointer hover:scale-105 focus:outline-none"
                     style={{
                       background: `linear-gradient(145deg, ${accent}, rgba(255,255,255,0.12))`,
                       boxShadow: isLastActive
@@ -415,7 +415,7 @@ export const ConsoleProfileScreen: React.FC<ConsoleProfileScreenProps> = ({
                         />
                       ) : (
                         <span
-                          className="text-4xl md:text-5xl font-black uppercase select-none"
+                          className="text-3xl lg:text-5xl font-black uppercase select-none"
                           style={{ color: accent }}
                         >
                           {(profile.name || "P").slice(0, 1)}
@@ -424,12 +424,12 @@ export const ConsoleProfileScreen: React.FC<ConsoleProfileScreenProps> = ({
                     </div>
                   </button>
 
-                  <div className="mt-4 text-center">
-                    <div className="text-base md:text-lg font-bold text-white tracking-wide">
+                  <div className="mt-2 lg:mt-4 text-center">
+                    <div className="text-sm lg:text-lg font-bold text-white tracking-wide">
                       {profile.name}
                     </div>
                     {isLastActive && (
-                      <div className="text-[11px] uppercase tracking-widest text-white/45 mt-0.5">
+                      <div className="text-[10px] lg:text-[11px] uppercase tracking-widest text-white/45 mt-0.5">
                         Last active
                       </div>
                     )}
@@ -440,7 +440,7 @@ export const ConsoleProfileScreen: React.FC<ConsoleProfileScreenProps> = ({
                     type="button"
                     data-gamepad-focusable="true"
                     onClick={() => openEditProfile(profile)}
-                    className="mt-3 px-4 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.15] border border-white/12 text-xs font-semibold text-white/75 hover:text-white flex items-center space-x-1.5 transition-all cursor-pointer"
+                    className="mt-1.5 lg:mt-3 px-3 py-1 lg:px-4 lg:py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.15] border border-white/12 text-[11px] lg:text-xs font-semibold text-white/75 hover:text-white flex items-center space-x-1.5 transition-all cursor-pointer"
                   >
                     <Pencil className="w-3 h-3" />
                     <span>Edit Profile</span>
@@ -456,25 +456,25 @@ export const ConsoleProfileScreen: React.FC<ConsoleProfileScreenProps> = ({
                 data-gamepad-focusable="true"
                 onMouseEnter={() => playNavTick()}
                 onClick={openCreateModal}
-                className="w-36 h-36 md:w-44 md:h-44 rounded-full bg-white/[0.04] hover:bg-white/[0.1] border-2 border-dashed border-white/20 hover:border-white/50 flex flex-col items-center justify-center gap-2 transition-all duration-200 cursor-pointer hover:scale-105"
+                className="w-24 h-24 lg:w-44 lg:h-44 rounded-full bg-white/[0.04] hover:bg-white/[0.1] border-2 border-dashed border-white/20 hover:border-white/50 flex flex-col items-center justify-center gap-1 lg:gap-2 transition-all duration-200 cursor-pointer hover:scale-105"
               >
-                <Plus className="w-9 h-9 text-white/65" />
-                <span className="text-xs font-semibold text-white/60 uppercase tracking-wider">
+                <Plus className="w-6 h-6 lg:w-9 lg:h-9 text-white/65" />
+                <span className="text-[10px] lg:text-xs font-semibold text-white/60 uppercase tracking-wider">
                   Add Profile
                 </span>
               </button>
-              <div className="mt-4 text-base font-medium text-white/45">New Player</div>
+              <div className="mt-2 lg:mt-4 text-sm lg:text-base font-medium text-white/45">New Player</div>
             </div>
           </div>
         </div>
 
         {/* Footer Hint */}
-        <div className="flex items-center justify-center gap-5 text-xs text-white/45 pb-2">
+        <div className="flex items-center justify-center gap-3 lg:gap-5 text-[10px] lg:text-xs text-white/45 pb-0.5 lg:pb-2 shrink-0">
           <span>Select a profile to continue</span>
           <span>•</span>
           <span>Press Down or Y to Edit Profile</span>
-          <span>•</span>
-          <span>F12 to return to Desktop Mode</span>
+          <span className="hidden lg:inline">•</span>
+          <span className="hidden lg:inline">F12 to return to Desktop Mode</span>
         </div>
       </div>
 

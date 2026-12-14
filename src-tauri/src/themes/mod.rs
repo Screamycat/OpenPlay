@@ -61,10 +61,58 @@ pub struct ThemeInfo {
 }
 
 pub fn get_themes_dir() -> PathBuf {
-    dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("OpenPlay")
-        .join("themes")
+    crate::paths::app_data_dir().join("themes")
+}
+
+fn write_file_if_changed(path: &Path, content: &str) -> Result<(), String> {
+    if let Ok(existing) = fs::read_to_string(path) {
+        if existing == content {
+            return Ok(());
+        }
+    }
+    fs::write(path, content).map_err(|e| e.to_string())
+}
+
+/// Materializes built-in themes embedded at compile time when running in a packaged
+/// environment without an adjacent `resources/themes/` directory (e.g. Android APK).
+fn ensure_embedded_builtin_theme(folder_name: &str) -> Option<PathBuf> {
+    let files: &[(&str, &str)] = match folder_name {
+        "default" => &[
+            ("theme.json", include_str!("../../resources/themes/default/theme.json")),
+            ("theme.css", include_str!("../../resources/themes/default/theme.css")),
+            ("icon.svg", include_str!("../../resources/themes/default/icon.svg")),
+            ("screenshot_1.svg", include_str!("../../resources/themes/default/screenshot_1.svg")),
+            ("screenshot_2.svg", include_str!("../../resources/themes/default/screenshot_2.svg")),
+            ("screenshot_3.svg", include_str!("../../resources/themes/default/screenshot_3.svg")),
+            ("screenshot_4.svg", include_str!("../../resources/themes/default/screenshot_4.svg")),
+            ("screenshot_5.svg", include_str!("../../resources/themes/default/screenshot_5.svg")),
+            ("screenshot_6.svg", include_str!("../../resources/themes/default/screenshot_6.svg")),
+        ],
+        "console-default" => &[
+            ("theme.json", include_str!("../../resources/themes/console-default/theme.json")),
+            ("theme.css", include_str!("../../resources/themes/console-default/theme.css")),
+            ("icon.svg", include_str!("../../resources/themes/console-default/icon.svg")),
+            ("screenshot_1.svg", include_str!("../../resources/themes/console-default/screenshot_1.svg")),
+            ("screenshot_2.svg", include_str!("../../resources/themes/console-default/screenshot_2.svg")),
+            ("screenshot_3.svg", include_str!("../../resources/themes/console-default/screenshot_3.svg")),
+        ],
+        _ => return None,
+    };
+
+    let dest_dir = crate::paths::app_data_dir()
+        .join("bundled_themes")
+        .join(folder_name);
+    if fs::create_dir_all(&dest_dir).is_err() {
+        return None;
+    }
+    for (name, content) in files {
+        let _ = write_file_if_changed(&dest_dir.join(name), content);
+    }
+    if dest_dir.join("theme.json").is_file() {
+        Some(dest_dir)
+    } else {
+        None
+    }
 }
 
 pub fn resolve_bundled_theme_dir(resource_dir: Option<&Path>, folder_name: &str) -> Option<PathBuf> {
@@ -97,6 +145,7 @@ pub fn resolve_bundled_theme_dir(resource_dir: Option<&Path>, folder_name: &str)
     candidates
         .into_iter()
         .find(|dir| dir.is_dir() && dir.join("theme.json").is_file())
+        .or_else(|| ensure_embedded_builtin_theme(folder_name))
 }
 
 pub fn resolve_bundled_default_theme_dir(resource_dir: Option<&Path>) -> Option<PathBuf> {

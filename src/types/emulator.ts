@@ -48,6 +48,7 @@ export interface ConsolePreset {
   manufacturer: "Nintendo" | "Sony" | "Sega" | "Microsoft" | "Atari" | "SNK / Arcade" | "Other";
   year: number;
   retroachievements: boolean;
+  experimental?: boolean;
   popular_rank: number;
   extensions: string[];
   emulators: ConsoleEmulatorOption[];

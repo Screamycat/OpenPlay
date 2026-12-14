@@ -30,6 +30,7 @@ import {
   FolderOpen,
 } from "lucide-react";
 import { Game } from "../../types/game";
+import { getPrimaryPlayActionForCurrentOs } from "../../utils/playActions";
 import {
   formatFileSize,
   formatPlaytime,
@@ -44,6 +45,8 @@ import {
   CompletionStatus,
   getEffectiveCompletionStatus,
 } from "../../utils/completionStatus";
+import { resolveAchievementTargetGame } from "../../utils/merger";
+import { getGamePlatformBadges } from "../GameDetails";
 import { SteamDescription } from "../SteamDescription";
 import { HowLongToBeatWidget } from "../HowLongToBeatWidget";
 import { AchievementsQuickWidget } from "../AchievementsQuickWidget";
@@ -183,7 +186,12 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
         ? game.source_id || null
         : game.sibling_games?.find((s) => s.source.toLowerCase() === "steam")?.source_id || null;
 
-    invoke<any>("get_game_achievement_summary", { gameId: game.id })
+    const achTarget = resolveAchievementTargetGame(game, [
+      game,
+      ...(game.sibling_games || []),
+    ]);
+
+    invoke<any>("get_game_achievement_summary", { gameId: achTarget.id })
       .then((res) => {
         if (!cancelled && res) {
           setLiveAchSummary({
@@ -272,15 +280,16 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
     };
   }, [activeTab, game.id, game.source, game.source_id, game.title]);
 
-  const siblingVersions = useMemo(() => {
-    if (!game.sibling_games || game.sibling_games.length === 0) return [game];
-    const map = new Map<string, Game>();
-    map.set(game.id, game);
-    for (const s of game.sibling_games) {
-      map.set(s.id, s);
-    }
-    return Array.from(map.values());
-  }, [game]);
+  const platformBadges = useMemo(() => getGamePlatformBadges(game), [game]);
+
+  const achievementTargetGame = useMemo(
+    () =>
+      resolveAchievementTargetGame(game, [
+        game,
+        ...(game.sibling_games || []),
+      ]),
+    [game]
+  );
 
   const resolvedAchSummary = liveAchSummary || achievementSummary || null;
   const effectiveStatus = useMemo(
@@ -295,7 +304,7 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
     if (isRunning || isLaunching) return;
     playLaunch();
     if (game.is_installed) {
-      const userPrimary = game.play_actions?.find((a) => a.is_primary);
+      const userPrimary = getPrimaryPlayActionForCurrentOs(game.play_actions);
       const pluginPrimary = !userPrimary
         ? pluginRuntime.getPlayActionsForGame(game).find((a) => a.isPrimary)
         : undefined;
@@ -408,7 +417,7 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
             isVideo={heroBgIsVideo}
             loop
             muted
-            centerFilter="blur(var(--console-bg-blur, 6px)) saturate(1.1)"
+            centerFilter="blur(var(--console-bg-blur, 3px)) saturate(1.14)"
           />
         ) : (
           <div className="console-ambient-mesh absolute inset-0" />
@@ -417,17 +426,17 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
           className="absolute inset-0"
           style={{
             background:
-              "linear-gradient(180deg, rgba(5,7,14,0.68) 0%, rgba(5,7,14,0.82) 38%, rgba(5,7,14,0.97) 100%)",
+              "linear-gradient(180deg, rgba(5,7,14,0.46) 0%, rgba(5,7,14,0.68) 42%, rgba(5,7,14,0.95) 100%)",
           }}
         />
       </div>
 
-      {/* Tighter Centered Reading Layout (Balanced on both 16:9 TVs and 32:9 Odyssey G9 Neo) */}
+      {/* Tighter Centered Reading Layout (Compact on < lg, Balanced on 16:9 TVs and 32:9 Odyssey G9 Neo on lg+) */}
       <div
-        className="relative z-10 flex-1 min-h-0 flex flex-col w-full mx-auto px-6 sm:px-10 md:px-12 pt-5 pb-4 max-w-[1440px]"
+        className="relative z-10 flex-1 min-h-0 flex flex-col w-full mx-auto px-3.5 pt-2.5 pb-2 lg:px-12 lg:pt-5 lg:pb-4 max-w-[1440px]"
       >
         {/* Top Navigation Row */}
-        <header className="flex items-center justify-between gap-4 pb-4 shrink-0">
+        <header className="flex items-center justify-between gap-2 lg:gap-4 pb-2 lg:pb-4 shrink-0">
           <button
             type="button"
             data-gamepad-focusable="true"
@@ -435,16 +444,17 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
               playBack();
               onBack();
             }}
-            className="flex items-center space-x-2 px-4 py-2 rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/10 backdrop-blur-xl text-xs font-semibold text-white cursor-pointer transition-all"
+            className="flex items-center space-x-1.5 lg:space-x-2 px-3 py-1.5 lg:px-4 lg:py-2 rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/10 backdrop-blur-xl text-[11px] lg:text-xs font-semibold text-white cursor-pointer transition-all shrink-0"
           >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Back to Library</span>
+            <ArrowLeft className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
+            <span className="lg:hidden">Back</span>
+            <span className="hidden lg:inline">Back to Library</span>
           </button>
 
           {/* Tab Switcher (LB / RB) */}
-          <div className="flex items-center gap-1.5 px-2 py-1 rounded-full bg-black/45 border border-white/10 backdrop-blur-xl">
+          <div className="flex items-center gap-1 lg:gap-1.5 px-1.5 py-0.5 lg:px-2 lg:py-1 rounded-full bg-black/45 border border-white/10 backdrop-blur-xl overflow-x-auto no-scrollbar min-w-0">
             {isControllerActive && (
-              <span className="px-1 opacity-70">
+              <span className="px-1 opacity-70 shrink-0">
                 <ControllerGlyph
                   button="LB"
                   profile={glyphProfile}
@@ -472,19 +482,19 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
                     playTabSwitch();
                     setActiveTab(tab.id);
                   }}
-                  className={`flex items-center space-x-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+                  className={`flex items-center space-x-1 lg:space-x-1.5 px-2.5 py-1 lg:px-3.5 lg:py-1.5 rounded-full text-[11px] lg:text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
                     isActive
                       ? "bg-white text-slate-950 shadow-md"
                       : "text-white/65 hover:text-white hover:bg-white/10"
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" />
+                  <Icon className="w-3 h-3 lg:w-3.5 lg:h-3.5" />
                   <span>{tab.label}</span>
                 </button>
               );
             })}
             {isControllerActive && (
-              <span className="px-1 opacity-70">
+              <span className="px-1 opacity-70 shrink-0">
                 <ControllerGlyph
                   button="RB"
                   profile={glyphProfile}
@@ -502,10 +512,10 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
               playConfirm();
               onOpenOptions(game);
             }}
-            className="flex items-center space-x-2 px-4 py-2 rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/10 backdrop-blur-xl text-xs font-semibold text-white cursor-pointer transition-all"
+            className="flex items-center space-x-1.5 lg:space-x-2 px-3 py-1.5 lg:px-4 lg:py-2 rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/10 backdrop-blur-xl text-[11px] lg:text-xs font-semibold text-white cursor-pointer transition-all shrink-0"
           >
-            <MoreHorizontal className="w-4 h-4" />
-            <span>Options</span>
+            <MoreHorizontal className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
+            <span className="hidden sm:inline">Options</span>
           </button>
         </header>
 
@@ -513,13 +523,13 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
         <div
           ref={scrollPaneRef}
           data-gamepad-scroll="true"
-          className="flex-1 min-h-0 overflow-y-auto pr-2 space-y-6 pb-6"
+          className="flex-1 min-h-0 overflow-y-auto pr-1 lg:pr-2 space-y-4 lg:space-y-6 pb-4 lg:pb-6"
         >
           {/* HERO SUMMARY HEADER */}
-          <section className="flex flex-col md:flex-row items-start md:items-end gap-7 pt-1">
+          <section className="flex flex-row items-end gap-4 lg:gap-7 pt-0.5 lg:pt-1">
             {/* 2:3 Steam Vertical Cover Poster (Animated supported) */}
             <div
-              className="w-40 sm:w-48 aspect-[2/3] shrink-0 overflow-hidden bg-zinc-900 border border-white/15 shadow-2xl"
+              className="w-24 sm:w-28 lg:w-48 aspect-[2/3] shrink-0 overflow-hidden bg-zinc-900 border border-white/15 shadow-2xl"
               style={{ borderRadius: "var(--console-card-radius, 14px)" }}
             >
               {coverSrc ? (
@@ -531,7 +541,7 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
                     muted
                     playsInline
                     className={`w-full h-full object-cover ${
-                      !game.is_installed ? "grayscale-[40%] opacity-80" : ""
+                      !game.is_installed ? "console-cover-uninstalled opacity-80" : ""
                     }`}
                   />
                 ) : (
@@ -539,19 +549,19 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
                     src={coverSrc}
                     alt={game.title}
                     className={`w-full h-full object-cover ${
-                      !game.is_installed ? "grayscale-[40%] opacity-80" : ""
+                      !game.is_installed ? "console-cover-uninstalled opacity-80" : ""
                     }`}
                   />
                 )
               ) : (
-                <div className="w-full h-full flex items-center justify-center p-4 bg-slate-900 text-center text-sm font-bold">
+                <div className="w-full h-full flex items-center justify-center p-2 lg:p-4 bg-slate-900 text-center text-xs lg:text-sm font-bold">
                   {game.title}
                 </div>
               )}
             </div>
 
             {/* Identity + Metadata Strip + Primary Actions */}
-            <div className="flex-1 min-w-0 space-y-3.5">
+            <div className="flex-1 min-w-0 space-y-2 lg:space-y-3.5">
               {logoSrc ? (
                 logoIsVideo ? (
                   <video
@@ -560,17 +570,17 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
                     loop
                     muted
                     playsInline
-                    className="max-h-[15vh] max-w-[460px] w-auto object-contain object-left drop-shadow-[0_10px_28px_rgba(0,0,0,0.85)]"
+                    className="max-h-[52px] max-w-[260px] lg:max-h-[15vh] lg:max-w-[460px] w-auto object-contain object-left drop-shadow-[0_10px_28px_rgba(0,0,0,0.85)]"
                   />
                 ) : (
                   <img
                     src={logoSrc}
                     alt={game.title}
-                    className="max-h-[15vh] max-w-[460px] w-auto object-contain object-left drop-shadow-[0_10px_28px_rgba(0,0,0,0.85)]"
+                    className="max-h-[52px] max-w-[260px] lg:max-h-[15vh] lg:max-w-[460px] w-auto object-contain object-left drop-shadow-[0_10px_28px_rgba(0,0,0,0.85)]"
                   />
                 )
               ) : (
-                <h1 className="text-3xl sm:text-5xl font-black tracking-tight text-white">
+                <h1 className="text-xl sm:text-2xl lg:text-5xl font-black tracking-tight text-white line-clamp-2">
                   {game.title}
                 </h1>
               )}
@@ -615,17 +625,18 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
               </div>
 
               {/* Multi-Platform Sibling Switcher */}
-              {siblingVersions.length > 1 && onSelectSiblingGame && (
+              {platformBadges.length > 1 && onSelectSiblingGame && (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[11px] uppercase tracking-wider text-white/45 flex items-center gap-1 mr-1">
                     <Layers className="w-3.5 h-3.5" />
                     Version:
                   </span>
-                  {siblingVersions.map((ver) => {
+                  {platformBadges.map((badge) => {
+                    const ver = badge.gameInstance;
                     const active = ver.id === game.id;
                     return (
                       <button
-                        key={ver.id}
+                        key={`${badge.id}_${badge.gameId}`}
                         type="button"
                         data-gamepad-focusable="true"
                         onClick={() => {
@@ -640,9 +651,9 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
                             : "bg-white/8 text-white/75 border-white/15 hover:bg-white/15"
                         }`}
                       >
-                        <PlatformIcon platform={ver.source} className="w-3.5 h-3.5" />
-                        <span>{ver.source}</span>
-                        {ver.is_installed && <span className="opacity-75">• Installed</span>}
+                        <span className="w-3.5 h-3.5 flex items-center justify-center">{badge.icon}</span>
+                        <span>{badge.title}</span>
+                        {badge.isInstalled && <span className="opacity-75">• Installed</span>}
                       </button>
                     );
                   })}
@@ -650,14 +661,14 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
               )}
 
               {/* Action Buttons */}
-              <div className="flex flex-wrap items-center gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-2 lg:gap-3 pt-0.5 lg:pt-1">
                 <button
                   type="button"
                   data-gamepad-focusable="true"
                   data-console-default-focus="true"
                   onClick={triggerPrimaryPlay}
                   disabled={isRunning || isLaunching}
-                  className="px-8 py-3.5 rounded-full font-extrabold text-sm flex items-center space-x-2.5 transition-all cursor-pointer shadow-xl hover:scale-[1.03] disabled:opacity-70"
+                  className="px-4 py-2 lg:px-8 lg:py-3.5 rounded-full font-extrabold text-xs lg:text-sm flex items-center space-x-2 lg:space-x-2.5 transition-all cursor-pointer shadow-xl hover:scale-[1.03] disabled:opacity-70"
                   style={{
                     backgroundColor: isRunning
                       ? "#10b981"
@@ -666,9 +677,9 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
                   }}
                 >
                   {game.is_installed ? (
-                    <Play className="w-4 h-4 fill-current" />
+                    <Play className="w-3.5 h-3.5 lg:w-4 lg:h-4 fill-current" />
                   ) : (
-                    <Download className="w-4 h-4" />
+                    <Download className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
                   )}
                   <span>
                     {isRunning
@@ -688,14 +699,14 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
                     playConfirm();
                     onToggleFavorite(game);
                   }}
-                  className={`px-4 py-3.5 rounded-full border backdrop-blur-xl text-xs font-bold flex items-center space-x-2 transition-all cursor-pointer ${
+                  className={`px-3 py-2 lg:px-4 lg:py-3.5 rounded-full border backdrop-blur-xl text-[11px] lg:text-xs font-bold flex items-center space-x-1.5 lg:space-x-2 transition-all cursor-pointer ${
                     game.is_favorite
                       ? "bg-amber-400/20 border-amber-400/40 text-amber-200"
                       : "bg-white/10 hover:bg-white/18 border-white/15 text-white"
                   }`}
                 >
                   <Star
-                    className={`w-4 h-4 ${
+                    className={`w-3.5 h-3.5 lg:w-4 lg:h-4 ${
                       game.is_favorite ? "fill-amber-400 text-amber-400" : ""
                     }`}
                   />
@@ -709,9 +720,9 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
                     playConfirm();
                     onOpenSaveManager(game);
                   }}
-                  className="px-4 py-3.5 rounded-full bg-white/10 hover:bg-white/18 border border-white/15 backdrop-blur-xl text-xs font-bold text-white flex items-center space-x-2 transition-all cursor-pointer"
+                  className="px-3 py-2 lg:px-4 lg:py-3.5 rounded-full bg-white/10 hover:bg-white/18 border border-white/15 backdrop-blur-xl text-[11px] lg:text-xs font-bold text-white flex items-center space-x-1.5 lg:space-x-2 transition-all cursor-pointer"
                 >
-                  <Save className="w-4 h-4 text-sky-300" />
+                  <Save className="w-3.5 h-3.5 lg:w-4 lg:h-4 text-sky-300" />
                   <span>Saves</span>
                 </button>
 
@@ -910,7 +921,7 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
 
           {activeTab === "achievements" && (
             <section className="rounded-2xl bg-black/30 border border-white/10 backdrop-blur-xl p-6">
-              <AchievementsTab game={game} />
+              <AchievementsTab key={achievementTargetGame.id} game={achievementTargetGame} />
             </section>
           )}
 

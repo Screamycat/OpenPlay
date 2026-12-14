@@ -1,7 +1,7 @@
 {
   "name": "openplay",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Open-source, offline-first cross-platform game library and launcher",
   "homepage": "https://github.com/Screamycat/OpenPlay",
   "author": "ScreamyCat <screamys.cat@gmail.com>",
@@ -18,6 +18,12 @@
     "electron:start": "npm run core:build && electron dist-electron/main.js --no-sandbox",
     "build": "tsc && vite build && npm run electron:build",
     "build:all": "npm run core:build && npm run build",
+    "android:core": "cd src-tauri && ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$HOME/Android/Sdk/ndk/27.2.12479018} cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build --lib",
+    "android:core:release": "cd src-tauri && ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$HOME/Android/Sdk/ndk/27.2.12479018} cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build --lib --release",
+    "android:assets": "vite build && rm -rf android/app/src/main/assets/www && mkdir -p android/app/src/main/assets/www && cp -r dist/* android/app/src/main/assets/www/",
+    "android:build": "npm run android:core && npm run android:assets && cd android && JAVA_HOME=${JAVA_HOME:-/usr/lib/jvm/java-17-temurin-jdk} ./gradlew assembleDebug",
+    "android:release": "npm run android:core:release && npm run android:assets && cd android && JAVA_HOME=${JAVA_HOME:-/usr/lib/jvm/java-17-temurin-jdk} ./gradlew assembleRelease",
+    "android:install": "cd android && JAVA_HOME=${JAVA_HOME:-/usr/lib/jvm/java-17-temurin-jdk} ./gradlew installDebug",
     "preview": "vite preview",
     "tauri": "tauri"
   },

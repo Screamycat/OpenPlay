@@ -142,10 +142,10 @@ export const ConsoleSystemMenu: React.FC<ConsoleSystemMenuProps> = ({
       {/* Right Slide-In Console System Panel */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className="console-diagonal-surface w-full max-w-md h-full bg-[#090d16]/95 border-l border-white/15 shadow-2xl flex flex-col overflow-hidden"
+        className="console-diagonal-surface w-full max-w-xs lg:max-w-md h-full bg-[#090d16]/95 border-l border-white/15 shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Header with Profile */}
-        <div className="px-6 py-5 border-b border-white/10 flex items-center justify-between">
+        <div className="px-4 py-3 lg:px-6 lg:py-5 border-b border-white/10 flex items-center justify-between shrink-0">
           <div className="flex items-center space-x-3.5 min-w-0">
             <div
               className="w-11 h-11 rounded-full overflow-hidden flex items-center justify-center border border-white/20 shrink-0"

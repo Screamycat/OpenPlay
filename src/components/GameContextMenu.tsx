@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Game } from "../types/game";
+import { filterPlayActionsForCurrentOs } from "../utils/playActions";
 import {
   Play,
   Download,
@@ -192,8 +193,11 @@ export const GameContextMenu: React.FC<GameContextMenuProps> = ({
             <span className="font-bold">{isLaunching ? "Launching..." : "Play"}</span>
           </button>
 
-          {/* Play Actions Submenu */}
-          {game.play_actions && game.play_actions.length > 0 && (
+          {/* Play Actions Submenu (OS-aware) */}
+          {(() => {
+            const osPlayActions = filterPlayActionsForCurrentOs(game.play_actions);
+            if (osPlayActions.length === 0) return null;
+            return (
             <div
               ref={actionsSubmenuRef}
               className="relative"
@@ -222,7 +226,7 @@ export const GameContextMenu: React.FC<GameContextMenuProps> = ({
                   <div className="px-2.5 py-1 text-[10px] uppercase font-bold tracking-wider text-zinc-500">
                     Configurations
                   </div>
-                  {game.play_actions.map((act) => (
+                  {osPlayActions.map((act) => (
                     <button
                       key={act.id}
                       onClick={() => {
@@ -256,7 +260,8 @@ export const GameContextMenu: React.FC<GameContextMenuProps> = ({
                 </div>
               )}
             </div>
-          )}
+            );
+          })()}
         </>
       ) : (
         <button

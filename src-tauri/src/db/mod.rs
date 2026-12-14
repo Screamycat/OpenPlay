@@ -17,9 +17,7 @@ impl Database {
             return Self::new_at_path(Path::new(&path));
         }
 
-        let db_dir = dirs::data_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("OpenPlay");
+        let db_dir = crate::paths::app_data_dir();
 
         fs::create_dir_all(&db_dir).map_err(|e| e.to_string())?;
         let db_path = db_dir.join("openplay.db");
@@ -47,7 +45,131 @@ impl Database {
             conn: Mutex::new(conn),
         };
         db.init_tables().map_err(|e| e.to_string())?;
+        db.repair_misattributed_emulated_games();
         Ok(db)
+    }
+
+    /// Idempotent startup repair: if a previous ROM scan linked a local console ROM onto an
+    /// existing non-Emulation storefront game (e.g. an uninstalled Xbox or Local PC row such as
+    /// Banjo-Tooie / Cuphead / Minecraft Dungeons), split it cleanly back into:
+    ///   1. The original uninstalled storefront row (preserving its original PC/Xbox playtime), and
+    ///   2. A dedicated installed `Emulation` row (`rom_emu_<orig_id>`) with the real console platform
+    ///      and copied artwork/metadata.
+    pub fn repair_misattributed_emulated_games(&self) {
+        // Fast O(1) SQL pre-check so normal cold starts never deserialize the entire games table
+        let needs_repair: bool = {
+            let conn = self.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM games
+                    WHERE emulator_id IS NOT NULL AND TRIM(emulator_id) != ''
+                      AND executable_path IS NOT NULL AND TRIM(executable_path) != ''
+                      AND LOWER(TRIM(source)) NOT IN ('emulation', 'retroachievements')
+                      AND id NOT LIKE 'rom_%'
+                      AND id NOT LIKE 'ra_%'
+                )",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false)
+        };
+        if !needs_repair {
+            return;
+        }
+
+        let games = match self.get_all_games() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        let consoles = self.get_configured_consoles().unwrap_or_default();
+
+        let existing_ids: std::collections::HashSet<String> =
+            games.iter().map(|g| g.id.clone()).collect();
+
+        let is_pc_platform = |p: &str| {
+            let l = p.trim().to_lowercase();
+            l == "pc" || l == "pc (windows)" || l == "windows" || l == "macintosh" || l == "macos" || l == "linux"
+        };
+
+        let infer_console_platform = |emu_id: &str, platforms: &[String]| -> String {
+            if let Some(c) = consoles.iter().find(|c| c.id == emu_id) {
+                if !c.name.trim().is_empty() {
+                    return c.name.clone();
+                }
+            }
+            if let Some(p) = platforms.iter().find(|p| !is_pc_platform(p) && !p.eq_ignore_ascii_case("Retro")) {
+                return p.clone();
+            }
+            let low = emu_id.to_lowercase();
+            if low.contains("n64") { return "Nintendo 64".to_string(); }
+            if low.contains("switch2") || low.contains("switch_2") { return "Nintendo Switch 2".to_string(); }
+            if low.contains("switch") { return "Nintendo Switch".to_string(); }
+            if low.contains("nds") { return "Nintendo DS".to_string(); }
+            if low.contains("3ds") { return "Nintendo 3DS".to_string(); }
+            if low.contains("gba") { return "Game Boy Advance".to_string(); }
+            if low.contains("snes") { return "Super Nintendo Entertainment System".to_string(); }
+            if low.contains("nes") { return "Nintendo Entertainment System".to_string(); }
+            if low.contains("wiiu") { return "Nintendo Wii U".to_string(); }
+            if low.contains("wii") { return "Nintendo Wii".to_string(); }
+            if low.contains("gc") || low.contains("gamecube") { return "Nintendo GameCube".to_string(); }
+            if low.contains("ps2") { return "Sony PlayStation 2".to_string(); }
+            if low.contains("ps1") || low.contains("psx") { return "Sony PlayStation".to_string(); }
+            if low.contains("psp") { return "Sony PSP".to_string(); }
+            "Emulation".to_string()
+        };
+
+        for g in &games {
+            let emu_id = match g.emulator_id.as_deref().map(str::trim) {
+                Some(id) if !id.is_empty() => id,
+                _ => continue,
+            };
+            let exe_path = match g.executable_path.as_deref().map(str::trim) {
+                Some(p) if !p.is_empty() => p,
+                _ => continue,
+            };
+            let src = g.source.trim();
+            if src.eq_ignore_ascii_case("Emulation")
+                || src.eq_ignore_ascii_case("RetroAchievements")
+                || g.id.starts_with("rom_")
+                || g.id.starts_with("ra_")
+            {
+                continue;
+            }
+
+            let console_platform = infer_console_platform(emu_id, &g.platforms);
+            let new_id = format!("rom_emu_{}", g.id);
+
+            // 1. Create the clean Emulation entry if not already created
+            if !existing_ids.contains(&new_id) {
+                let mut emu_game = g.clone();
+                emu_game.id = new_id;
+                emu_game.source = "Emulation".to_string();
+                emu_game.source_id = None;
+                emu_game.executable_path = Some(exe_path.to_string());
+                emu_game.emulator_id = Some(emu_id.to_string());
+                emu_game.is_installed = true;
+                emu_game.platforms = vec![console_platform.clone()];
+                // Do not duplicate the original PC/Xbox playtime onto the freshly split ROM row
+                emu_game.playtime_seconds = 0;
+                emu_game.playtime_by_device = None;
+                emu_game.last_played = None;
+                emu_game.play_count = None;
+                emu_game.completion_status = Some("Auto".to_string());
+                emu_game.updated_at = Some(chrono::Utc::now().to_rfc3339());
+                let _ = self.save_game_exact(&emu_game);
+            }
+
+            // 2. Restore the original storefront row cleanly (uninstalled, no ROM/emulator_id)
+            let mut orig = g.clone();
+            orig.emulator_id = None;
+            orig.executable_path = None;
+            orig.is_installed = false;
+            if orig.platforms.len() > 1 {
+                orig.platforms.retain(|p| !p.eq_ignore_ascii_case(&console_platform));
+            }
+            orig.updated_at = Some(chrono::Utc::now().to_rfc3339());
+            let _ = self.save_game_exact(&orig);
+        }
     }
 
     fn init_tables(&self) -> Result<()> {
@@ -125,6 +247,8 @@ impl Database {
         let _ = conn.execute("UPDATE games SET date_added = SUBSTR(date_added, 1, 10) WHERE date_added LIKE '%T%'", []);
         let _ = conn.execute("UPDATE games SET title = REPLACE(title, char(65533), '') WHERE title LIKE '%' || char(65533) || '%'", []);
         let _ = conn.execute("UPDATE games SET completion_status = 'Auto' WHERE completion_status IN ('Not Played', 'Playing', 'Played') OR completion_status IS NULL", []);
+        // Unify RetroAchievements entries under the Emulation library while preserving `ra_*` IDs and `source_id`
+        let _ = conn.execute("UPDATE games SET source = 'Emulation' WHERE LOWER(source) = 'retroachievements'", []);
 
         // Bug 008 Cleanup: Deduplicate legacy playnite_% records that duplicate native store games
         let _ = conn.execute(
@@ -435,6 +559,7 @@ impl Database {
             cloud_save_retention_override: row.get::<_, Option<i64>>(50).unwrap_or(None).map(|v| v as u32),
             last_played_device_id: row.get(51).unwrap_or(None),
             played_on_other_device: false,
+            needs_update: false,
         })
     }
 
@@ -450,8 +575,8 @@ impl Database {
         cloud_save_enabled, cloud_save_retention_override, last_played_device_id";
 
     /// Lean projection for library grids & listings: omits heavy detail-only columns
-    /// (`description`, `notes`, `links`, `screenshots`, `trailers`, `play_actions`) so SQLite
-    /// skips reading large overflow pages and RAM/IPC overhead stays minimal across 600+ games.
+    /// (`description`, `notes`, `links`, `screenshots`, `trailers`) so SQLite skips reading
+    /// large overflow pages while still keeping lightweight `play_actions` available immediately.
     const GAME_SUMMARY_SELECT_COLUMNS: &'static str = "
         id, title, sorting_title, source, source_id, install_directory, executable_path,
         launch_arguments, is_installed, is_favorite, cover_image, background_image,
@@ -459,7 +584,7 @@ impl Database {
         platforms, community_score, user_rating, playtime_seconds, last_played,
         date_added, completion_status, NULL, NULL, NULL, NULL, size_on_disk,
         NULL, age_rating, critic_score, series, hltb_main, hltb_extra, hltb_completionist,
-        tags, categories, region, play_count, is_hidden, NULL,
+        tags, categories, region, play_count, is_hidden, play_actions,
         auto_beaten, beaten_prompt_playtime, emulator_id, updated_at, playtime_by_device,
         cloud_save_enabled, cloud_save_retention_override, last_played_device_id";
 
@@ -1085,7 +1210,7 @@ impl Database {
             }
         }
 
-        sysinfo::System::host_name().unwrap_or_else(|| "OpenPlay Device".to_string())
+        crate::paths::device_host_name()
     }
 
     pub fn set_device_name(&self, name: &str) -> Result<(), String> {
@@ -1326,6 +1451,7 @@ impl Database {
             || !str_eq(&a.panel_tint, &b.panel_tint)
             || a.trailer_autoplay != b.trailer_autoplay
             || a.trailer_muted != b.trailer_muted
+            || a.trailer_volume != b.trailer_volume
             || !str_eq(&a.steamgriddb_api_key, &b.steamgriddb_api_key)
             || a.steamgriddb_nsfw != b.steamgriddb_nsfw
             || !str_eq(&a.retroachievements_username, &b.retroachievements_username)
@@ -1352,6 +1478,7 @@ impl Database {
             || a.start_in_console_mode != b.start_in_console_mode
             || a.console_boot_splash_enabled != b.console_boot_splash_enabled
             || a.console_auto_sign_in != b.console_auto_sign_in
+            || !str_eq(&a.console_default_home_view, &b.console_default_home_view)
             || a.console_ui_sounds != b.console_ui_sounds
             || f64_diff(a.console_ui_volume, b.console_ui_volume)
             || a.console_bg_music_enabled != b.console_bg_music_enabled
@@ -1405,6 +1532,9 @@ impl Database {
         if cfg.trailer_muted.is_none() {
             cfg.trailer_muted = Some(true);
         }
+        if cfg.trailer_volume.is_none() {
+            cfg.trailer_volume = Some(50);
+        }
         if cfg.merge_duplicates.is_none() {
             cfg.merge_duplicates = Some(true);
         }
@@ -1456,6 +1586,9 @@ impl Database {
         }
         if cfg.console_auto_sign_in.is_none() {
             cfg.console_auto_sign_in = Some(false);
+        }
+        if cfg.console_default_home_view.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            cfg.console_default_home_view = Some("carousel".to_string());
         }
         if cfg.console_login_bg_video_path.as_deref().map(str::trim).unwrap_or("").is_empty() {
             cfg.console_login_bg_video_path = Some("/videos/login loop/50632-464085910_medium.mp4".to_string());
@@ -2065,10 +2198,7 @@ impl Database {
     // ==========================================
 
     pub fn get_backups_dir() -> PathBuf {
-        let dir = dirs::data_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("OpenPlay")
-            .join("backups");
+        let dir = crate::paths::app_data_dir().join("backups");
         let _ = fs::create_dir_all(&dir);
         dir
     }

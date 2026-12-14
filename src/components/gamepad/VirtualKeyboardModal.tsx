@@ -273,24 +273,24 @@ export const VirtualKeyboardModal: React.FC<VirtualKeyboardModalProps> = ({
   return (
     <div
       data-gamepad-zone="virtual-keyboard"
-      className="fixed inset-0 z-[130] flex items-end justify-center pb-14 bg-black/55 backdrop-blur-md animate-in fade-in duration-150 select-none"
+      className="fixed inset-0 z-[130] flex items-end justify-center p-2 sm:p-3 lg:pb-14 bg-black/60 backdrop-blur-md animate-in fade-in duration-150 select-none overflow-y-auto"
       onClick={() => session.onCancel()}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl rounded-2xl bg-[#0e1018]/95 border border-white/15 shadow-2xl p-4 space-y-3.5 backdrop-blur-2xl"
+        className="w-full max-w-2xl rounded-2xl bg-[#0e1018]/95 border border-white/15 shadow-2xl p-2.5 sm:p-3.5 lg:p-4 space-y-2 sm:space-y-2.5 lg:space-y-3.5 backdrop-blur-2xl max-h-[96vh] overflow-y-auto"
       >
         {/* Top Bar: Field Title + Physical Input Preview */}
         <div className="flex items-center justify-between">
-          <div className="flex items-center space-x-2">
-            <Keyboard className="w-4 h-4 theme-accent-text" />
-            <span className="text-xs font-bold uppercase tracking-wider text-zinc-200">
+          <div className="flex items-center space-x-2 min-w-0">
+            <Keyboard className="w-3.5 h-3.5 sm:w-4 sm:h-4 theme-accent-text shrink-0" />
+            <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-zinc-200 truncate">
               {session.title || "On-Screen Keyboard"}
             </span>
           </div>
           <button
             onClick={() => session.onCancel()}
-            className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -318,7 +318,7 @@ export const VirtualKeyboardModal: React.FC<VirtualKeyboardModalProps> = ({
                 session.onCancel();
               }
             }}
-            className="w-full px-3.5 py-2.5 rounded-xl bg-black/60 border border-white/20 text-sm font-medium text-white placeholder-zinc-500 focus:outline-none focus:border-[var(--app-accent-color)] shadow-inner"
+            className="w-full px-3 py-1.5 sm:px-3.5 sm:py-2 lg:py-2.5 rounded-xl bg-black/60 border border-white/20 text-xs sm:text-sm font-medium text-white placeholder-zinc-500 focus:outline-none focus:border-[var(--app-accent-color)] shadow-inner pr-14"
           />
           <div className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-mono text-zinc-400">
             {cursorPos}/{value.length}
@@ -326,14 +326,14 @@ export const VirtualKeyboardModal: React.FC<VirtualKeyboardModalProps> = ({
         </div>
 
         {/* Key Grid */}
-        <div className="space-y-1.5">
+        <div className="space-y-1 sm:space-y-1.5">
           {activeRows.map((row, rIdx) => (
-            <div key={rIdx} className="flex items-center justify-center gap-1.5">
+            <div key={rIdx} className="flex items-center justify-center gap-1 sm:gap-1.5">
               {row.map((key, cIdx) => {
                 const isFocused = rIdx === rowIdx && cIdx === colIdx;
                 const isWide =
                   key === "SPACE"
-                    ? "flex-[3]"
+                    ? "flex-[2.6] sm:flex-[3]"
                     : key === "DONE" || key === "BACKSPACE" || key === "SHIFT" || key === "SYMBOLS" || key === "ABC" || key === "CLEAR"
                     ? "flex-[1.5]"
                     : "flex-1";
@@ -350,7 +350,7 @@ export const VirtualKeyboardModal: React.FC<VirtualKeyboardModalProps> = ({
                       setColIdx(cIdx);
                     }}
                     onClick={() => handleKeyPress(key)}
-                    className={`h-10 rounded-xl font-bold text-xs flex items-center justify-center transition-all cursor-pointer ${isWide} ${
+                    className={`h-8 sm:h-9 lg:h-10 min-w-0 px-0.5 rounded-lg sm:rounded-xl font-bold text-[11px] sm:text-xs flex items-center justify-center transition-all cursor-pointer ${isWide} ${
                       isFocused
                         ? "theme-accent-bg text-white ring-2 ring-white shadow-[0_0_18px_var(--app-accent-color)] scale-[1.03] z-10"
                         : isDone
@@ -362,29 +362,31 @@ export const VirtualKeyboardModal: React.FC<VirtualKeyboardModalProps> = ({
                   >
                     {key === "BACKSPACE" ? (
                       <div className="flex items-center space-x-1">
-                        <Delete className="w-3.5 h-3.5" />
-                        <span className="text-[10px]">Del</span>
+                        <Delete className="w-3.5 h-3.5 shrink-0" />
+                        <span className="text-[10px] hidden sm:inline">Del</span>
                       </div>
                     ) : key === "SPACE" ? (
                       <div className="flex items-center space-x-1.5">
-                        <Space className="w-3.5 h-3.5" />
-                        <span className="text-[10px] uppercase tracking-wider">Space</span>
+                        <Space className="w-3.5 h-3.5 shrink-0" />
+                        <span className="text-[10px] uppercase tracking-wider hidden sm:inline">Space</span>
                       </div>
                     ) : key === "SHIFT" ? (
                       <div className="flex items-center space-x-1">
-                        <ArrowUp className="w-3.5 h-3.5" />
-                        <span className="text-[10px]">Shift</span>
+                        <ArrowUp className="w-3.5 h-3.5 shrink-0" />
+                        <span className="text-[10px] hidden sm:inline">Shift</span>
                       </div>
                     ) : key === "CLEAR" ? (
                       <div className="flex items-center space-x-1">
-                        <Trash2 className="w-3 h-3" />
-                        <span className="text-[10px]">Clear</span>
+                        <Trash2 className="w-3 h-3 shrink-0" />
+                        <span className="text-[10px] hidden sm:inline">Clear</span>
                       </div>
                     ) : key === "DONE" ? (
                       <div className="flex items-center space-x-1">
-                        <CornerDownLeft className="w-3.5 h-3.5" />
-                        <span className="text-[10px] uppercase tracking-wider">Confirm</span>
+                        <CornerDownLeft className="w-3.5 h-3.5 shrink-0" />
+                        <span className="text-[10px] uppercase tracking-wider hidden sm:inline">Confirm</span>
                       </div>
+                    ) : key === "SYMBOLS" ? (
+                      <span className="text-[10px] sm:text-xs">!@#</span>
                     ) : key === "LEFT" ? (
                       <span>←</span>
                     ) : key === "RIGHT" ? (
@@ -400,7 +402,7 @@ export const VirtualKeyboardModal: React.FC<VirtualKeyboardModalProps> = ({
         </div>
 
         {/* Controller Shortcuts Legend Footer */}
-        <div className="pt-2 border-t border-white/10 flex items-center justify-between text-[11px] text-zinc-400 flex-wrap gap-2">
+        <div className="hidden sm:flex pt-1.5 lg:pt-2 border-t border-white/10 items-center justify-between text-[10px] lg:text-[11px] text-zinc-400 flex-wrap gap-2">
           <div className="flex items-center space-x-3">
             <span className="flex items-center space-x-1">
               <ControllerGlyph action="confirm" profile={profile} customBindings={customBindings} nintendoSwap={nintendoSwap} size="xs" />

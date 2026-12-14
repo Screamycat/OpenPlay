@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from "react";
 import { Game } from "../types/game";
-import { resolveGridCoverSrc, isVideoSrc, getStaticFallbackCover } from "../utils/image";
+import { resolveGridCoverSrc, resolveStaticImageSrc, isVideoSrc, getStaticFallbackCover } from "../utils/image";
+import { isAndroidPlatform } from "../utils/ipc";
 import { Star, Cloud, Loader2, MonitorSmartphone } from "lucide-react";
 import { PlatformIcon } from "./icons/PlatformIcons";
 import { GroupByOption } from "./TopNav";
@@ -13,6 +14,7 @@ interface GameGridProps {
   onSelectGame: (game: Game) => void;
   onLaunchGame: (game: Game) => void;
   cardWidth: number;
+  columns?: number;
   isLaunchingId?: string | null;
   runningGameIds?: string[];
   onContextMenu?: (game: Game, x: number, y: number) => void;
@@ -175,6 +177,27 @@ const GameCard = React.memo<GameCardProps>(
       };
     }, [isVideoCover, videoFailed, registerVideoCard]);
 
+    const onAndroid = isAndroidPlatform();
+    // On Android, only keep the currently selected card's animated cover playing continuously;
+    // unselected cards decode frame 0 and pause so 8+ simultaneous VP9 decoders don't heat the SoC.
+    useEffect(() => {
+      if (!onAndroid || !isVideoCover || videoFailed) return;
+      const el = videoRef.current;
+      if (!el) return;
+      el.dataset.selected = isSelected ? "true" : "false";
+      if (isSelected) {
+        if (el.dataset.inView !== "false" && el.paused) {
+          el.play().catch(() => {});
+        }
+      } else if (el.readyState >= 2 && !el.paused) {
+        el.pause();
+      }
+    }, [onAndroid, isVideoCover, videoFailed, isSelected]);
+
+    // On Android Chromium 109, `content-visibility: auto` triggers compositor tile eviction flicker
+    // when sibling cards toggle selection rings/z-index; keep cards cleanly isolated instead.
+    const useDeferredVisibility = !onAndroid && isBelowFold && !isVideoCover;
+
     return (
       <div
         ref={cardRef}
@@ -189,7 +212,7 @@ const GameCard = React.memo<GameCardProps>(
           onContextMenu(game, e.clientX, e.clientY);
         }}
         style={
-          isBelowFold && !isVideoCover
+          useDeferredVisibility
             ? {
                 minHeight: `${cardHeight}px`,
                 containIntrinsicSize: `auto ${cardWidth}px auto ${cardHeight}px`,
@@ -200,10 +223,11 @@ const GameCard = React.memo<GameCardProps>(
                 minHeight: `${cardHeight}px`,
                 borderRadius: "var(--theme-card-radius, 16px)",
                 aspectRatio: "var(--theme-card-aspect, 2 / 3)",
+                ...(onAndroid ? { transform: "translateZ(0)" } : {}),
               }
         }
         className={`group relative overflow-hidden cursor-pointer transition-[box-shadow,opacity,transform] duration-200 bg-black/30 border-0 ${
-          isBelowFold && !isVideoCover ? "game-card-deferred" : "game-card-isolated"
+          useDeferredVisibility ? "game-card-deferred" : "game-card-isolated"
         } ${
           isLaunching
             ? "ring-2 ring-white shadow-[0_0_25px_rgba(255,255,255,0.7)] z-20 scale-[0.98]"
@@ -233,16 +257,17 @@ const GameCard = React.memo<GameCardProps>(
                 if (el) {
                   el.defaultMuted = true;
                   el.muted = true;
-                  if (!isBelowFold && el.paused) {
+                  el.dataset.selected = isSelected ? "true" : "false";
+                  if (!isBelowFold && el.paused && (!onAndroid || isSelected || el.readyState < 2)) {
                     el.play().catch(() => {});
                   }
                 }
               }}
               src={coverSrc}
               poster={staticSrc}
-              autoPlay={!isBelowFold}
-              preload={isBelowFold ? "none" : "metadata"}
-              loop
+              autoPlay={!isBelowFold && (!onAndroid || isSelected)}
+              preload={isBelowFold ? "none" : onAndroid ? "auto" : "metadata"}
+              loop={!onAndroid || isSelected}
               muted
               playsInline
               width={600}
@@ -251,8 +276,21 @@ const GameCard = React.memo<GameCardProps>(
                 const el = e.currentTarget;
                 el.defaultMuted = true;
                 el.muted = true;
+                if (onAndroid && !isSelected) {
+                  if (el.currentTime > 0) {
+                    el.pause();
+                  } else if (el.paused) {
+                    el.play().catch(() => {});
+                  }
+                  return;
+                }
                 if (el.dataset.inView !== "false" && el.paused) {
                   el.play().catch(() => {});
+                }
+              }}
+              onTimeUpdate={(e) => {
+                if (onAndroid && !isSelected && e.currentTarget.currentTime > 0.02 && !e.currentTarget.paused) {
+                  e.currentTarget.pause();
                 }
               }}
               onError={(e) => {
@@ -262,25 +300,25 @@ const GameCard = React.memo<GameCardProps>(
                 setVideoFailed(true);
               }}
               className={`w-full h-full object-cover pointer-events-none ${
-                isCardUninstalled ? "grayscale brightness-75" : ""
+                isCardUninstalled ? "cover-uninstalled" : ""
               }`}
             />
           ) : (
             <img
               src={
                 videoFailed
-                  ? (game.cover_image && !isVideoSrc(game.cover_image)
-                      ? game.cover_image
-                      : game.cover_image?.replace(/\.webm$/i, ".webp") || staticSrc || coverSrc)
-                  : (isVideoCover ? (staticSrc || game.cover_image || coverSrc) : coverSrc)
+                  ? (staticSrc ||
+                      resolveStaticImageSrc(game.cover_image) ||
+                      coverSrc)
+                  : (isVideoCover ? (staticSrc || resolveStaticImageSrc(game.cover_image) || coverSrc) : coverSrc)
               }
               alt={game.title}
               width={600}
               height={900}
-              loading={isBelowFold ? "lazy" : "eager"}
+              loading={isBelowFold && !onAndroid ? "lazy" : "eager"}
               decoding="async"
               className={`w-full h-full object-cover ${
-                isCardUninstalled ? "grayscale brightness-75" : ""
+                isCardUninstalled ? "cover-uninstalled" : ""
               }`}
               onError={(e) => {
                 const target = e.currentTarget;
@@ -290,6 +328,12 @@ const GameCard = React.memo<GameCardProps>(
                 }
                 if (target.src.includes(".png") && !target.src.includes(".jpg")) {
                   target.src = target.src.replace(/\.png$/i, ".jpg");
+                  return;
+                }
+                const rawFallback = resolveStaticImageSrc(game.cover_image);
+                if (rawFallback && rawFallback !== target.src && !target.dataset.triedRawFallback) {
+                  target.dataset.triedRawFallback = "1";
+                  target.src = rawFallback;
                   return;
                 }
                 setImgError(true);
@@ -370,6 +414,7 @@ export const GameGrid: React.FC<GameGridProps> = ({
   onSelectGame,
   onLaunchGame,
   cardWidth,
+  columns,
   isLaunchingId,
   runningGameIds = [],
   onContextMenu,
@@ -380,6 +425,27 @@ export const GameGrid: React.FC<GameGridProps> = ({
   const [justLaunchedId, setJustLaunchedId] = useState<string | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const scrollIdleTimerRef = useRef<number | null>(null);
+  const [containerWidth, setContainerWidth] = useState<number>(0);
+
+  useEffect(() => {
+    if (!columns) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const update = () => setContainerWidth(el.clientWidth);
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [columns]);
+
+  const effectiveCardWidth = useMemo(() => {
+    if (!columns || columns < 1) return cardWidth;
+    if (containerWidth <= 0) return Math.max(44, Math.floor(320 / columns));
+    const innerWidth = Math.max(120, containerWidth - 24);
+    const gapPx = columns >= 5 ? 6 : 10;
+    return Math.max(40, Math.floor((innerWidth - (columns - 1) * gapPx) / columns));
+  }, [columns, containerWidth, cardWidth]);
 
   // Shared IntersectionObserver to pause any <video> covers (including above-the-fold ones) when scrolled out of view
   const videoMapRef = useRef<Map<Element, HTMLVideoElement>>(new Map());
@@ -397,7 +463,11 @@ export const GameGrid: React.FC<GameGridProps> = ({
             video.dataset.inView = "true";
             video.defaultMuted = true;
             video.muted = true;
-            if (video.paused) {
+            const shouldPlay =
+              !isAndroidPlatform() ||
+              video.dataset.selected === "true" ||
+              video.readyState < 2;
+            if (shouldPlay && video.paused) {
               video.play().catch(() => {});
             }
           } else {
@@ -410,7 +480,7 @@ export const GameGrid: React.FC<GameGridProps> = ({
       },
       {
         root: null,
-        rootMargin: "250px 0px",
+        rootMargin: isAndroidPlatform() ? "32px 0px" : "250px 0px",
       }
     );
 
@@ -545,9 +615,11 @@ export const GameGrid: React.FC<GameGridProps> = ({
 
           <div
             data-theme-part="game-grid"
-            className="grid gap-2.5 justify-center"
+            className={`grid justify-center ${columns && columns >= 5 ? "gap-1.5" : "gap-2.5"}`}
             style={{
-              gridTemplateColumns: `repeat(auto-fill, minmax(${cardWidth}px, 1fr))`,
+              gridTemplateColumns: columns
+                ? `repeat(${columns}, minmax(0, 1fr))`
+                : `repeat(auto-fill, minmax(${cardWidth}px, 1fr))`,
             }}
           >
             {group.games.map((game) => {
@@ -556,7 +628,7 @@ export const GameGrid: React.FC<GameGridProps> = ({
                 <GameCard
                   key={game.id}
                   game={game}
-                  cardWidth={cardWidth}
+                  cardWidth={effectiveCardWidth}
                   isSelected={game.id === selectedGameId}
                   isLaunching={isLaunchingId === game.id}
                   isRunning={runningSet.has(game.id)}

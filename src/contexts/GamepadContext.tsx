@@ -7,7 +7,11 @@ import React, {
   useCallback,
   useMemo,
 } from "react";
-import { invoke, setControllerFilePickerInterceptor } from "../utils/ipc";
+import {
+  invoke,
+  setControllerFilePickerInterceptor,
+  isAndroidPlatform,
+} from "../utils/ipc";
 import { listen } from "@tauri-apps/api/event";
 import { AppConfig } from "../types/config";
 import { Game } from "../types/game";
@@ -24,6 +28,7 @@ import {
   findNextSpatialElement,
   getFocusableElementsInContainer,
   scrollElementIntoContainerView,
+  smoothScrollContainerTo,
   setReactInputValue,
   stepRangeInput,
 } from "../utils/spatialNavigation";
@@ -360,19 +365,64 @@ export const GamepadProvider: React.FC<GamepadProviderProps> = ({
       }
     };
 
+    const handleTouchStart = () => {
+      if (isControllerActiveRef.current) {
+        setIsControllerActive(false);
+      }
+    };
+
+    // On Android WebView, gamepad D-pad presses also emit DOM ArrowUp/Down/Left/Right keydowns,
+    // causing native browser scroll-snapping and duplicate keyboard navigation alongside Gamepad API.
+    const handleAndroidDpadKeyDown = (e: KeyboardEvent) => {
+      if (!isAndroidPlatform() || !stateRef.current.controllerEnabled) return;
+      if (
+        e.key !== "ArrowUp" &&
+        e.key !== "ArrowDown" &&
+        e.key !== "ArrowLeft" &&
+        e.key !== "ArrowRight"
+      ) {
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      // Suppress native WebView D-pad scroll/arrow handling whenever a gamepad is connected
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      const hasConnectedGamepad = Array.from(pads).some((p) => p && p.connected);
+      if (isControllerActiveRef.current || hasConnectedGamepad) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
     window.addEventListener("mousemove", handleMouseMove, { passive: true });
     window.addEventListener("mousedown", handleMouseDown, { passive: true });
+    window.addEventListener("touchstart", handleTouchStart, { passive: true });
+    window.addEventListener("keydown", handleAndroidDpadKeyDown, { capture: true });
     return () => {
       window.removeEventListener("mousemove", handleMouseMove);
       window.removeEventListener("mousedown", handleMouseDown);
+      window.removeEventListener("touchstart", handleTouchStart);
+      window.removeEventListener("keydown", handleAndroidDpadKeyDown, { capture: true });
     };
   }, []);
 
   // Intercept invoke("select_file" | "select_directory" | "select_multiple_files")
-  // when in Controller Mode so all 22 "Browse..." buttons open our in-app ControllerFilePickerModal!
+  // in Controller Mode OR always on Android (where no native desktop rfd dialog exists)
+  // so all "Browse..." buttons open our in-app touch & controller-friendly FilePickerModal!
   useEffect(() => {
     setControllerFilePickerInterceptor((cmd, args) => {
-      if (!isControllerActiveRef.current || !stateRef.current.controllerEnabled) {
+      const shouldIntercept =
+        isAndroidPlatform() ||
+        (isControllerActiveRef.current && stateRef.current.controllerEnabled);
+      if (!shouldIntercept) {
         return null;
       }
       return new Promise((resolve) => {
@@ -752,7 +802,7 @@ export const GamepadProvider: React.FC<GamepadProviderProps> = ({
           '[data-gamepad-scroll="game-grid"]'
         );
         if (scrollEl && scrollEl.scrollTop > 24) {
-          scrollEl.scrollTo({ top: 0, behavior: "smooth" });
+          smoothScrollContainerTo(scrollEl, 0, "y");
         }
         setPreviousWorkspaceZone("game-grid");
         setWorkspaceZone("top-nav");
@@ -1571,9 +1621,20 @@ export const GamepadProvider: React.FC<GamepadProviderProps> = ({
     let dirNextFireTime = 0;
     let dirRepeatCount = 0;
     let selectUsedAsModifier = false;
+    const onAndroid = isAndroidPlatform();
+    let lastPollAt = 0;
+    let lastInputActiveAt = 0;
 
     const pollLoop = (now: number) => {
       rafId = window.requestAnimationFrame(pollLoop);
+
+      // On Android 120Hz handhelds, throttle idle gamepad polling to ~30Hz (and ~60Hz while
+      // actively navigating) so WebView doesn't spin CPU/GC at 120fps when sitting idle.
+      if (onAndroid) {
+        const minInterval = now - lastInputActiveAt < 1200 ? 16 : 33;
+        if (now - lastPollAt < minInterval) return;
+        lastPollAt = now;
+      }
 
       const s = stateRef.current;
       if (!s.controllerEnabled) return;
@@ -1587,10 +1648,10 @@ export const GamepadProvider: React.FC<GamepadProviderProps> = ({
         return;
       }
 
-      // 1. Read active gamepad from W3C navigator.getGamepads() or Linux native fallback
-      let activeButtons: number[] | null = null;
-      let activeAxes: number[] | null = null;
-      let detectedId: string | null = null;
+      // 1. Read ALL connected gamepads from W3C navigator.getGamepads() (supports built-in handheld
+      //    controls + external Bluetooth/USB controllers simultaneously), or fall back to Linux native
+      const dz = s.deadzone;
+      const connectedPads: Array<{ id: string; buttons: number[]; axes: number[] }> = [];
 
       const webPads =
         typeof navigator !== "undefined" && navigator.getGamepads
@@ -1602,50 +1663,110 @@ export const GamepadProvider: React.FC<GamepadProviderProps> = ({
           if (pad.mapping !== "standard" && pad.buttons.length < 4) {
             continue;
           }
-          activeButtons = pad.buttons.map((b) =>
-            typeof b === "number" ? b : b.pressed ? Math.max(0.6, b.value) : b.value
-          );
-          activeAxes = [...pad.axes];
-          detectedId = pad.id;
-          break;
+          connectedPads.push({
+            id: pad.id,
+            buttons: pad.buttons.map((b) =>
+              typeof b === "number" ? b : b.pressed ? Math.max(0.6, b.value) : b.value
+            ),
+            axes: [...pad.axes],
+          });
         }
       }
 
-      if (!activeButtons && nativeGamepadRef.current?.connected) {
-        activeButtons = nativeGamepadRef.current.buttons;
-        activeAxes = nativeGamepadRef.current.axes;
-        detectedId = nativeGamepadRef.current.id;
+      if (connectedPads.length === 0 && nativeGamepadRef.current?.connected) {
+        connectedPads.push({
+          id: nativeGamepadRef.current.id,
+          buttons: nativeGamepadRef.current.buttons,
+          axes: nativeGamepadRef.current.axes,
+        });
       }
 
-      if (!activeButtons || !activeAxes) return;
+      if (connectedPads.length === 0) return;
 
-      const dz = s.deadzone;
-
-      // 2. Map buttons to boolean pressed states
+      // 2. Merge button states (OR) & analog sticks (strongest active deflection) across all connected controllers
       const currentPressed: Record<PhysicalGamepadButton, boolean> = {
-        South: (activeButtons[0] || 0) > 0.5,
-        East: (activeButtons[1] || 0) > 0.5,
-        West: (activeButtons[2] || 0) > 0.5,
-        North: (activeButtons[3] || 0) > 0.5,
-        LB: (activeButtons[4] || 0) > 0.5,
-        RB: (activeButtons[5] || 0) > 0.5,
-        LT: (activeButtons[6] || 0) > 0.55,
-        RT: (activeButtons[7] || 0) > 0.55,
-        Select: (activeButtons[8] || 0) > 0.5,
-        Start: (activeButtons[9] || 0) > 0.5,
-        L3: (activeButtons[10] || 0) > 0.5,
-        R3: (activeButtons[11] || 0) > 0.5,
-        DPadUp: (activeButtons[12] || 0) > 0.5,
-        DPadDown: (activeButtons[13] || 0) > 0.5,
-        DPadLeft: (activeButtons[14] || 0) > 0.5,
-        DPadRight: (activeButtons[15] || 0) > 0.5,
-        Guide: (activeButtons[16] || 0) > 0.5,
+        South: false,
+        East: false,
+        West: false,
+        North: false,
+        LB: false,
+        RB: false,
+        LT: false,
+        RT: false,
+        Select: false,
+        Start: false,
+        L3: false,
+        R3: false,
+        DPadUp: false,
+        DPadDown: false,
+        DPadLeft: false,
+        DPadRight: false,
+        Guide: false,
       };
 
-      const lx = activeAxes[0] || 0;
-      const ly = activeAxes[1] || 0;
-      const rx = activeAxes[2] || 0;
-      const ry = activeAxes[3] || 0;
+      let lx = 0;
+      let ly = 0;
+      let rx = 0;
+      let ry = 0;
+      let detectedId: string | null = null;
+
+      for (const pad of connectedPads) {
+        const b = pad.buttons;
+        const a = pad.axes;
+        const padPressed: Record<PhysicalGamepadButton, boolean> = {
+          South: (b[0] || 0) > 0.5,
+          East: (b[1] || 0) > 0.5,
+          West: (b[2] || 0) > 0.5,
+          North: (b[3] || 0) > 0.5,
+          LB: (b[4] || 0) > 0.5,
+          RB: (b[5] || 0) > 0.5,
+          LT: (b[6] || 0) > 0.55,
+          RT: (b[7] || 0) > 0.55,
+          Select: (b[8] || 0) > 0.5,
+          Start: (b[9] || 0) > 0.5,
+          L3: (b[10] || 0) > 0.5,
+          R3: (b[11] || 0) > 0.5,
+          DPadUp: (b[12] || 0) > 0.5,
+          DPadDown: (b[13] || 0) > 0.5,
+          DPadLeft: (b[14] || 0) > 0.5,
+          DPadRight: (b[15] || 0) > 0.5,
+          Guide: (b[16] || 0) > 0.5,
+        };
+
+        let padHasInput = false;
+        for (const key of Object.keys(padPressed) as PhysicalGamepadButton[]) {
+          if (padPressed[key]) {
+            currentPressed[key] = true;
+            padHasInput = true;
+          }
+        }
+
+        const plx = a[0] || 0;
+        const ply = a[1] || 0;
+        const prx = a[2] || 0;
+        const pry = a[3] || 0;
+
+        if (Math.abs(plx) > dz && Math.abs(plx) > Math.abs(lx)) {
+          lx = plx;
+          padHasInput = true;
+        }
+        if (Math.abs(ply) > dz && Math.abs(ply) > Math.abs(ly)) {
+          ly = ply;
+          padHasInput = true;
+        }
+        if (Math.abs(prx) > dz && Math.abs(prx) > Math.abs(rx)) {
+          rx = prx;
+          padHasInput = true;
+        }
+        if (Math.abs(pry) > dz && Math.abs(pry) > Math.abs(ry)) {
+          ry = pry;
+          padHasInput = true;
+        }
+
+        if (padHasInput && pad.id) {
+          detectedId = pad.id;
+        }
+      }
 
       const anyButtonPressed = Object.values(currentPressed).some(Boolean);
       const anyStickActive =
@@ -1653,6 +1774,9 @@ export const GamepadProvider: React.FC<GamepadProviderProps> = ({
         Math.abs(ly) > dz ||
         Math.abs(rx) > dz ||
         Math.abs(ry) > dz;
+      if (anyButtonPressed || anyStickActive) {
+        lastInputActiveAt = now;
+      }
 
       if (anyButtonPressed || anyStickActive) {
         if (!isControllerActiveRef.current) {

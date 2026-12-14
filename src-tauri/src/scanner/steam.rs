@@ -2,12 +2,635 @@ use crate::models::{Game, GameLink};
 use regex::Regex;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+static ANDROID_STORAGE_ROOTS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+static ANDROID_CUSTOM_STEAM_DIRS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 
 pub struct SteamScanner;
 
 impl SteamScanner {
-    /// Detects Steam install path across Windows and Linux
+    pub fn set_android_storage_roots(roots: Vec<String>) {
+        let store = ANDROID_STORAGE_ROOTS.get_or_init(|| Mutex::new(Vec::new()));
+        if let Ok(mut guard) = store.lock() {
+            *guard = roots
+                .into_iter()
+                .map(|r| r.trim().trim_end_matches('/').to_string())
+                .filter(|r| !r.is_empty())
+                .collect();
+        }
+    }
+
+    pub fn set_android_custom_steam_dirs(dirs: Vec<String>) {
+        let store = ANDROID_CUSTOM_STEAM_DIRS.get_or_init(|| Mutex::new(Vec::new()));
+        if let Ok(mut guard) = store.lock() {
+            *guard = dirs
+                .into_iter()
+                .map(|r| r.trim().trim_end_matches('/').to_string())
+                .filter(|r| !r.is_empty())
+                .collect();
+        }
+    }
+
+    fn normalize_android_steam_candidate(raw: &Path) -> Option<PathBuf> {
+        if !raw.exists() || !raw.is_dir() {
+            return None;
+        }
+        if raw.join("steamapps").is_dir() {
+            return Some(raw.to_path_buf());
+        }
+        // User selected the `steamapps` folder directly — step up to its parent
+        if raw
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.eq_ignore_ascii_case("steamapps"))
+            .unwrap_or(false)
+        {
+            if let Some(parent) = raw.parent() {
+                return Some(parent.to_path_buf());
+            }
+        }
+        None
+    }
+
+    fn collect_android_storage_roots() -> Vec<String> {
+        let mut roots: Vec<String> = Vec::new();
+        if let Some(store) = ANDROID_STORAGE_ROOTS.get() {
+            if let Ok(guard) = store.lock() {
+                roots.extend(guard.iter().cloned());
+            }
+        }
+        if !roots.iter().any(|r| r == "/storage/emulated/0") {
+            roots.push("/storage/emulated/0".to_string());
+        }
+        // Best-effort /storage scan in case storage roots haven't been pushed yet
+        if let Ok(entries) = fs::read_dir("/storage") {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    let lower = name.to_lowercase();
+                    if lower == "emulated" || lower == "self" || lower.contains("emulated") {
+                        continue;
+                    }
+                    let s = p.to_string_lossy().to_string();
+                    if !roots.contains(&s) {
+                        roots.push(s);
+                    }
+                }
+            }
+        }
+        roots
+    }
+
+    /// Discovers Steam library roots on Android across DroidDeck, BanaNative/GameNative,
+    /// GameHub, and user-configured custom Steam directories on Internal Storage & SD Cards.
+    pub fn find_android_steam_dirs() -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = Vec::new();
+        let mut push_unique = |p: PathBuf| {
+            if !found.contains(&p) {
+                found.push(p);
+            }
+        };
+
+        // 1. User-added custom Steam directories
+        if let Some(store) = ANDROID_CUSTOM_STEAM_DIRS.get() {
+            if let Ok(guard) = store.lock() {
+                for raw in guard.iter() {
+                    let p = PathBuf::from(raw);
+                    if let Some(norm) = Self::normalize_android_steam_candidate(&p) {
+                        push_unique(norm);
+                    }
+                }
+            }
+        }
+
+        // 2. Collect Android storage roots (Internal Storage + SD Cards provided by StorageManager)
+        let roots = Self::collect_android_storage_roots();
+
+        const RELATIVE_CANDIDATES: &[&str] = &[
+            "Android/data/com.droiddeck.launcher/files/steam",
+            "Android/data/dev.bananative.android/files/steam",
+            "Android/data/app.gamenative/files/steam",
+            "Android/data/dev.gamenative.android/files/steam",
+            "Android/data/com.xj.landscape.launcher/files/steam",
+            "Steam",
+            "Games/Steam",
+        ];
+
+        for root in roots {
+            let root_path = Path::new(&root);
+            for rel in RELATIVE_CANDIDATES {
+                let cand = root_path.join(rel);
+                if let Some(norm) = Self::normalize_android_steam_candidate(&cand) {
+                    push_unique(norm);
+                }
+            }
+        }
+
+        found
+    }
+
+    pub fn count_installed_manifests_in_dir(steam_dir: &Path) -> usize {
+        let steamapps = steam_dir.join("steamapps");
+        let Ok(entries) = fs::read_dir(&steamapps) else {
+            return 0;
+        };
+        let Ok(state_re) = Regex::new(r#""StateFlags"\s+"(\d+)""#) else {
+            return 0;
+        };
+        let mut count = 0usize;
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("appmanifest_") && name.ends_with(".acf") {
+                if let Ok(content) = fs::read_to_string(entry.path()) {
+                    let flags = state_re
+                        .captures(&content)
+                        .and_then(|c| c.get(1))
+                        .and_then(|m| m.as_str().parse::<u32>().ok())
+                        .unwrap_or(0);
+                    if (flags & 4) != 0 && (flags & 2048) == 0 {
+                        count += 1;
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    fn normalize_match_key(raw: &str) -> String {
+        raw.to_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect()
+    }
+
+    /// Reads DroidDeck's exported `.droiddeck-sync.json` files (e.g. `<root>/Emulators/Steam/.droiddeck-sync.json`)
+    /// to map non-Steam (GOG / Epic / Amazon / Custom `.exe`) game titles to their 64-bit Steam Shortcut GameID
+    /// used by `droiddeck://game/<id>`.
+    fn load_droiddeck_sync_links() -> std::collections::HashMap<String, (String, String, String)> {
+        let mut out: std::collections::HashMap<String, (String, String, String)> =
+            std::collections::HashMap::new();
+        let mut sync_files: Vec<PathBuf> = Vec::new();
+
+        for root in Self::collect_android_storage_roots() {
+            let base = PathBuf::from(&root);
+            for rel in [
+                "Emulators/Steam/.droiddeck-sync.json",
+                "ROMs/Steam/.droiddeck-sync.json",
+                "Roms/Steam/.droiddeck-sync.json",
+                "Games/Steam/.droiddeck-sync.json",
+                "DroidDeck/.droiddeck-sync.json",
+            ] {
+                let p = base.join(rel);
+                if p.is_file() && !sync_files.contains(&p) {
+                    sync_files.push(p);
+                }
+            }
+            for container in ["Emulators", "ROMs", "Roms"] {
+                let cdir = base.join(container);
+                if let Ok(entries) = fs::read_dir(&cdir) {
+                    for e in entries.flatten() {
+                        let p = e.path().join(".droiddeck-sync.json");
+                        if p.is_file() && !sync_files.contains(&p) {
+                            sync_files.push(p);
+                        }
+                    }
+                }
+            }
+        }
+
+        for file in sync_files {
+            let Ok(raw) = fs::read_to_string(&file) else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            let Some(games_obj) = val.get("games").and_then(|v| v.as_object()) else {
+                continue;
+            };
+            for (filename, id_val) in games_obj {
+                let id_str = id_val
+                    .as_str()
+                    .map(|s| s.trim().to_string())
+                    .or_else(|| id_val.as_u64().map(|n| n.to_string()))
+                    .unwrap_or_default();
+                if id_str.is_empty() {
+                    continue;
+                }
+                let (stem, ext) = match filename.rsplit_once('.') {
+                    Some((s, e)) => (s.trim().to_string(), e.trim().to_lowercase()),
+                    None => (filename.trim().to_string(), String::new()),
+                };
+                let key = Self::normalize_match_key(&stem);
+                if !key.is_empty() {
+                    out.insert(key, (stem, ext, id_str));
+                }
+            }
+        }
+
+        out
+    }
+
+    /// Scans non-Steam storefront games installed inside Android PC runners (e.g. DroidDeck's
+    /// `<steam_dir>/Games/GOG/<Title>/.droiddeck-store.json` or `Games/Epic/...`), returning them
+    /// tagged with their TRUE native library source (`GOG`, `Epic`, `Amazon`, etc.) rather than `Steam`.
+    pub fn scan_android_runner_store_games() -> Vec<Game> {
+        let mut results: Vec<Game> = Vec::new();
+        let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let sync_links = Self::load_droiddeck_sync_links();
+
+        for steam_dir in Self::find_android_steam_dirs() {
+            let games_root = steam_dir.join("Games");
+            if !games_root.is_dir() {
+                continue;
+            }
+            let Ok(top_entries) = fs::read_dir(&games_root) else {
+                continue;
+            };
+
+            let mut candidate_dirs: Vec<(PathBuf, Option<String>)> = Vec::new();
+            for top in top_entries.flatten() {
+                let top_path = top.path();
+                if !top_path.is_dir() {
+                    continue;
+                }
+                let top_name = top.file_name().to_string_lossy().to_string();
+                if top_path.join(".droiddeck-store.json").is_file() {
+                    candidate_dirs.push((top_path, None));
+                } else if let Ok(sub_entries) = fs::read_dir(&top_path) {
+                    for sub in sub_entries.flatten() {
+                        let sub_path = sub.path();
+                        if sub_path.is_dir() {
+                            candidate_dirs.push((sub_path, Some(top_name.clone())));
+                        }
+                    }
+                }
+            }
+
+            for (game_dir, parent_store_hint) in candidate_dirs {
+                let store_json_path = game_dir.join(".droiddeck-store.json");
+                let mut raw_store = parent_store_hint.unwrap_or_default().to_lowercase();
+                let mut store_id: Option<String> = None;
+                let mut title: Option<String> = None;
+                let mut exe_rel: Option<String> = None;
+                let mut cover: Option<String> = None;
+                let mut hero: Option<String> = None;
+                let mut logo: Option<String> = None;
+
+                if let Ok(raw) = fs::read_to_string(&store_json_path) {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        if let Some(s) = val.get("store").and_then(|v| v.as_str()) {
+                            raw_store = s.trim().to_lowercase();
+                        }
+                        if let Some(id) = val.get("id").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                            store_id = Some(id.trim().to_string());
+                        } else if let Some(id_num) = val.get("id").and_then(|v| v.as_u64()) {
+                            store_id = Some(id_num.to_string());
+                        }
+                        if let Some(t) = val.get("title").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                            title = Some(t.trim().to_string());
+                        }
+                        if let Some(e) = val.get("exe").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                            exe_rel = Some(e.trim().to_string());
+                        }
+                        if let Some(c) = val.get("cover").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                            cover = Some(c.trim().to_string());
+                        }
+                        if let Some(h) = val.get("hero").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                            hero = Some(h.trim().to_string());
+                        }
+                        if let Some(l) = val.get("logo").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                            logo = Some(l.trim().to_string());
+                        }
+                    }
+                } else {
+                    // Fallback: detect standard GOG `goggame-<id>.info` file if `.droiddeck-store.json` is absent
+                    if let Ok(files) = fs::read_dir(&game_dir) {
+                        for f in files.flatten() {
+                            let fname = f.file_name().to_string_lossy().to_string();
+                            if fname.starts_with("goggame-") && fname.ends_with(".info") {
+                                if let Ok(raw) = fs::read_to_string(f.path()) {
+                                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                                        raw_store = "gog".to_string();
+                                        store_id = val
+                                            .get("gameId")
+                                            .and_then(|v| v.as_str())
+                                            .map(|s| s.trim().to_string());
+                                        title = val
+                                            .get("name")
+                                            .and_then(|v| v.as_str())
+                                            .map(|s| s.trim().to_string());
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let Some(sid) = store_id else {
+                    continue;
+                };
+
+                let (source_name, id_prefix) = match raw_store.as_str() {
+                    "gog" | "gog galaxy" => ("GOG", "gog"),
+                    "epic" | "epicgames" | "epic games" | "egs" => ("Epic", "epic"),
+                    "amazon" | "prime" | "amazon games" => ("Amazon", "amazon"),
+                    "ea" | "ea app" | "origin" => ("EA App", "ea"),
+                    "ubisoft" | "uplay" | "ubisoft connect" => ("Ubisoft Connect", "ubisoft"),
+                    "battlenet" | "battle.net" => ("Battle.net", "battlenet"),
+                    _ => ("Local", "local"),
+                };
+
+                let gid = format!("{}_{}", id_prefix, sid);
+                if !seen_ids.insert(gid.clone()) {
+                    continue;
+                }
+
+                let resolved_title = title.unwrap_or_else(|| {
+                    game_dir
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| sid.clone())
+                });
+
+                // Local artwork fallbacks inside the DroidDeck game directory
+                if cover.is_none() && game_dir.join("cover.jpg").is_file() {
+                    cover = Some(game_dir.join("cover.jpg").to_string_lossy().to_string());
+                }
+                if hero.is_none() && game_dir.join("hero.jpg").is_file() {
+                    hero = Some(game_dir.join("hero.jpg").to_string_lossy().to_string());
+                }
+                if logo.is_none() && game_dir.join("logo.png").is_file() {
+                    logo = Some(game_dir.join("logo.png").to_string_lossy().to_string());
+                }
+
+                let exe_path = exe_rel.map(|e| game_dir.join(e).to_string_lossy().to_string());
+
+                results.push(Game {
+                    id: gid,
+                    title: resolved_title.clone(),
+                    sorting_title: Some(resolved_title),
+                    source: source_name.to_string(),
+                    source_id: Some(sid),
+                    install_directory: Some(game_dir.to_string_lossy().to_string()),
+                    executable_path: exe_path,
+                    is_installed: true,
+                    cover_image: cover,
+                    background_image: hero,
+                    logo_image: logo,
+                    platforms: vec!["PC (Windows)".to_string()],
+                    date_added: Some(chrono::Local::now().format("%Y-%m-%d").to_string()),
+                    updated_at: Some(chrono::Utc::now().to_rfc3339()),
+                    ..Default::default()
+                });
+            }
+        }
+
+        // Also auto-discover freely imported Windows `.exe` game folders placed under `<storage_root>/Games/`
+        // (e.g. `/storage/<sd>/Games/Vampire.Crawlers/game/Vampire Crawlers.exe`) into the `Local` library
+        // when an Android PC runner (DroidDeck, etc.) is present.
+        #[cfg(target_os = "android")]
+        if !Self::find_android_steam_dirs().is_empty() {
+            const SKIP_FOLDERS: &[&str] = &[
+                "roms", "rom", "bios", "saves", "save", "emulators", "emulator",
+                "nds", "3ds", "gba", "gbc", "gb", "snes", "nes", "psx", "ps1",
+                "ps2", "ps3", "psp", "psvita", "vita", "gc", "gamecube", "wii",
+                "wiiu", "switch", "n64", "dreamcast", "saturn", "genesis",
+                "megadrive", "pce", "mame", "fbneo", "arcade", "android",
+                "apk", "apks", "retroarch", "ppsspp", "dolphin", "citra",
+                "azahar", "melonds", "drastic", "yuzu", "eden", "cemu",
+                "downloads", "temp", "tmp", "cache",
+            ];
+            const IGNORED_EXE_KEYWORDS: &[&str] = &[
+                "unins", "setup", "update", "patch", "crash", "reporter",
+                "redist", "vcredist", "dxsetup", "directx", "dotnet", "cef",
+                "browser", "helper", "config", "tool", "server", "dedicated",
+                "benchmark", "eac", "easyanticheat", "battleye", "support",
+                "unitycrashhandler",
+            ];
+
+            fn collect_win_exes(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<(PathBuf, usize, u64)>) {
+                if depth > max_depth {
+                    return;
+                }
+                let Ok(entries) = fs::read_dir(dir) else {
+                    return;
+                };
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_file() {
+                        let is_exe = p
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(|e| e.eq_ignore_ascii_case("exe"))
+                            .unwrap_or(false);
+                        if is_exe {
+                            let stem = p
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("")
+                                .to_lowercase();
+                            if !IGNORED_EXE_KEYWORDS.iter().any(|k| stem.contains(k)) {
+                                let sz = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                                out.push((p, depth, sz));
+                            }
+                        }
+                    } else if p.is_dir() && depth < max_depth {
+                        let dname = p
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("")
+                            .to_lowercase();
+                        if !dname.ends_with("_data")
+                            && !matches!(
+                                dname.as_str(),
+                                "_redist" | "redist" | "support" | "mono" | "jre" | "crashpad"
+                                    | "logs" | "save" | "saves" | "steam_settings" | "d3d12"
+                            )
+                        {
+                            collect_win_exes(&p, depth + 1, max_depth, out);
+                        }
+                    }
+                }
+            }
+
+            for root in Self::collect_android_storage_roots() {
+                let games_dir = PathBuf::from(&root).join("Games");
+                if !games_dir.is_dir() {
+                    continue;
+                }
+                let Ok(entries) = fs::read_dir(&games_dir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let folder = entry.path();
+                    if !folder.is_dir() {
+                        continue;
+                    }
+                    let folder_name = entry.file_name().to_string_lossy().to_string();
+                    let folder_lower = folder_name.trim().to_lowercase();
+                    if folder_lower.is_empty()
+                        || folder_lower.starts_with('.')
+                        || SKIP_FOLDERS.contains(&folder_lower.as_str())
+                    {
+                        continue;
+                    }
+
+                    let mut exes: Vec<(PathBuf, usize, u64)> = Vec::new();
+                    collect_win_exes(&folder, 0, 2, &mut exes);
+                    if exes.is_empty() {
+                        continue;
+                    }
+
+                    let folder_norm: String = folder_lower
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric())
+                        .collect();
+
+                    exes.sort_by(|a, b| {
+                        let stem_a: String = a
+                            .0
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("")
+                            .to_lowercase()
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric())
+                            .collect();
+                        let stem_b: String = b
+                            .0
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("")
+                            .to_lowercase()
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric())
+                            .collect();
+
+                        let match_a = !folder_norm.is_empty()
+                            && (stem_a.contains(&folder_norm) || folder_norm.contains(&stem_a));
+                        let match_b = !folder_norm.is_empty()
+                            && (stem_b.contains(&folder_norm) || folder_norm.contains(&stem_b));
+
+                        match_b
+                            .cmp(&match_a)
+                            .then_with(|| a.1.cmp(&b.1))
+                            .then_with(|| b.2.cmp(&a.2))
+                    });
+
+                    let best_exe = &exes[0].0;
+                    let title = crate::scanner::local::LocalScanner::clean_title_from_path(best_exe);
+                    let slug: String = title
+                        .to_lowercase()
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                        .collect::<String>()
+                        .split('_')
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("_");
+                    if slug.is_empty() {
+                        continue;
+                    }
+
+                    let gid = format!("local_pc_{}", slug);
+                    if !seen_ids.insert(gid.clone()) {
+                        continue;
+                    }
+
+                    let size_on_disk = crate::scanner::local::LocalScanner::resolve_game_install_size(
+                        Some(&folder),
+                        Some(best_exe),
+                    );
+
+                    results.push(Game {
+                        id: gid,
+                        title: title.clone(),
+                        sorting_title: Some(title),
+                        source: "Local".to_string(),
+                        source_id: None,
+                        install_directory: Some(folder.to_string_lossy().to_string()),
+                        executable_path: Some(best_exe.to_string_lossy().to_string()),
+                        is_installed: true,
+                        platforms: vec!["PC (Windows)".to_string()],
+                        size_on_disk,
+                        date_added: Some(chrono::Local::now().format("%Y-%m-%d").to_string()),
+                        updated_at: Some(chrono::Utc::now().to_rfc3339()),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+
+        // Attach DroidDeck's 64-bit `droiddeck://game/<id>` launch URI from `.droiddeck-sync.json`
+        // to every discovered GOG / Epic / Amazon / Local game, and also import any 64-bit non-Steam
+        // entries present only in `.droiddeck-sync.json`.
+        if !sync_links.is_empty() {
+            let mut matched_sync_keys: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            for g in &mut results {
+                let key = Self::normalize_match_key(&g.title);
+                if let Some((_, _, sync_id)) = sync_links.get(&key) {
+                    g.launch_arguments = Some(format!("droiddeck://game/{}", sync_id));
+                    matched_sync_keys.insert(key);
+                }
+            }
+
+            for (key, (stem, ext, sync_id)) in &sync_links {
+                if matched_sync_keys.contains(key) {
+                    continue;
+                }
+                let parsed_id = sync_id.parse::<u64>().unwrap_or(0);
+                // 32-bit `.steam` IDs are regular Steam apps already handled by `appmanifest_*.acf`.
+                // 64-bit IDs (>= 2^32) or `.gog`/`.epic`/`.amazon` files are non-Steam/custom DroidDeck shortcuts.
+                let is_non_steam_shortcut = parsed_id >= (1u64 << 32) || ext != "steam";
+                if !is_non_steam_shortcut {
+                    continue;
+                }
+                let (source_name, id_prefix) = match ext.as_str() {
+                    "gog" => ("GOG", "gog"),
+                    "epic" => ("Epic", "epic"),
+                    "amazon" => ("Amazon", "amazon"),
+                    _ => ("Local", "local_dd"),
+                };
+                let gid = format!("{}_{}", id_prefix, sync_id);
+                if !seen_ids.insert(gid.clone()) {
+                    continue;
+                }
+                results.push(Game {
+                    id: gid,
+                    title: stem.clone(),
+                    sorting_title: Some(stem.clone()),
+                    source: source_name.to_string(),
+                    source_id: if source_name == "Local" {
+                        None
+                    } else {
+                        Some(sync_id.clone())
+                    },
+                    launch_arguments: Some(format!("droiddeck://game/{}", sync_id)),
+                    is_installed: true,
+                    platforms: vec!["PC (Windows)".to_string()],
+                    date_added: Some(chrono::Local::now().format("%Y-%m-%d").to_string()),
+                    updated_at: Some(chrono::Utc::now().to_rfc3339()),
+                    ..Default::default()
+                });
+            }
+        }
+
+        results
+    }
+
+    /// Detects Steam install path across Windows, Linux, and Android PC runners (DroidDeck, BanaNative, etc.)
     pub fn find_steam_install_dir() -> Option<PathBuf> {
+        #[cfg(target_os = "android")]
+        {
+            if let Some(first) = Self::find_android_steam_dirs().into_iter().next() {
+                return Some(first);
+            }
+        }
+
         #[cfg(target_os = "windows")]
         {
             let common_paths = [
@@ -63,6 +686,15 @@ impl SteamScanner {
                             folders.push(path_buf);
                         }
                     }
+                }
+            }
+        }
+
+        #[cfg(target_os = "android")]
+        {
+            for dir in Self::find_android_steam_dirs() {
+                if !folders.contains(&dir) {
+                    folders.push(dir);
                 }
             }
         }
@@ -250,6 +882,14 @@ impl SteamScanner {
                         }
                     }
                 }
+            }
+        }
+
+        // Discard phantom LastPlayed timestamps when Playtime is 0 (Steam updates LastPlayed
+        // when installing/downloading a game even if it was never launched).
+        for entry in history.values_mut() {
+            if entry.0 == 0 {
+                entry.1 = None;
             }
         }
 
@@ -585,6 +1225,98 @@ impl SteamScanner {
         uninstalled
     }
 
+    /// Returns the set of Steam App IDs that are installed (`StateFlags & 4 != 0`, not uninstalling)
+    /// and currently have an update queued (`StateFlags & 2 != 0`).
+    pub fn get_apps_needing_update() -> std::collections::HashSet<String> {
+        let mut result = std::collections::HashSet::new();
+        let Some(steam_dir) = Self::find_steam_install_dir() else {
+            return result;
+        };
+        let Ok(appid_re) = Regex::new(r#""appid"\s+"(\d+)""#) else {
+            return result;
+        };
+        let Ok(state_re) = Regex::new(r#""StateFlags"\s+"(\d+)""#) else {
+            return result;
+        };
+
+        for lib in Self::get_library_folders(&steam_dir) {
+            let steamapps = lib.join("steamapps");
+            if let Ok(entries) = fs::read_dir(&steamapps) {
+                for entry in entries.flatten() {
+                    let file_name = entry.file_name().to_string_lossy().to_string();
+                    if file_name.starts_with("appmanifest_") && file_name.ends_with(".acf") {
+                        if let Ok(content) = fs::read_to_string(entry.path()) {
+                            let flags = state_re
+                                .captures(&content)
+                                .and_then(|c| c.get(1))
+                                .and_then(|m| m.as_str().parse::<u32>().ok())
+                                .unwrap_or(0);
+                            if (flags & 4) != 0 && (flags & 2048) == 0 && (flags & 2) != 0 {
+                                if let Some(aid) = appid_re
+                                    .captures(&content)
+                                    .and_then(|c| c.get(1))
+                                    .map(|m| m.as_str().to_string())
+                                {
+                                    result.insert(aid);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    /// Checks if a specific Steam App ID is installed (`StateFlags & 4 != 0` and not uninstalling)
+    /// across all Steam library folders.
+    /// Returns `Some((install_directory, size_on_disk, needs_update))`.
+    pub fn check_app_installed(appid: &str) -> Option<(Option<String>, Option<u64>, bool)> {
+        let aid = appid.trim();
+        if aid.is_empty() || !aid.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let steam_dir = Self::find_steam_install_dir()?;
+        let library_folders = Self::get_library_folders(&steam_dir);
+        let manifest_name = format!("appmanifest_{}.acf", aid);
+
+        let state_re = Regex::new(r#""StateFlags"\s+"(\d+)""#).ok()?;
+        let installdir_re = Regex::new(r#""installdir"\s+"([^"]+)""#).ok()?;
+        let size_re = Regex::new(r#""SizeOnDisk"\s+"(\d+)""#).ok()?;
+
+        for lib in library_folders {
+            let steamapps = lib.join("steamapps");
+            let manifest_path = steamapps.join(&manifest_name);
+            if !manifest_path.is_file() {
+                continue;
+            }
+            let Ok(content) = fs::read_to_string(&manifest_path) else {
+                continue;
+            };
+            let state_flags = state_re
+                .captures(&content)
+                .and_then(|c| c.get(1))
+                .and_then(|m| m.as_str().parse::<u32>().ok())
+                .unwrap_or(0);
+            // Bit 4 (0x004) = StateFullyInstalled, Bit 2048 (0x800) = StateUninstalling, Bit 2 (0x002) = StateUpdateRequired
+            if (state_flags & 4) == 0 || (state_flags & 2048) != 0 {
+                continue;
+            }
+            let needs_update = (state_flags & 2) != 0;
+            let install_path = installdir_re
+                .captures(&content)
+                .and_then(|c| c.get(1))
+                .map(|m| steamapps.join("common").join(m.as_str()).to_string_lossy().to_string());
+            let size_on_disk = size_re
+                .captures(&content)
+                .and_then(|c| c.get(1))
+                .and_then(|m| m.as_str().parse::<u64>().ok())
+                .filter(|&s| s > 0);
+            return Some((install_path, size_on_disk, needs_update));
+        }
+        None
+    }
+
     /// Scans all libraries and returns discovered games
     pub fn scan_installed_games() -> Result<Vec<Game>, String> {
         let steam_dir = Self::find_steam_install_dir()
@@ -599,6 +1331,7 @@ impl SteamScanner {
         let installdir_re = Regex::new(r#""installdir"\s+"([^"]+)""#).map_err(|e| e.to_string())?;
         let last_played_re = Regex::new(r#""LastPlayed"\s+"(\d+)""#).map_err(|e| e.to_string())?;
         let size_re = Regex::new(r#""SizeOnDisk"\s+"(\d+)""#).map_err(|e| e.to_string())?;
+        let state_re = Regex::new(r#""StateFlags"\s+"(\d+)""#).map_err(|e| e.to_string())?;
 
         for lib in library_folders {
             let steamapps = lib.join("steamapps");
@@ -611,6 +1344,19 @@ impl SteamScanner {
                     let file_name = entry.file_name().to_string_lossy().to_string();
                     if file_name.starts_with("appmanifest_") && file_name.ends_with(".acf") {
                         if let Ok(content) = fs::read_to_string(entry.path()) {
+                            // Bit 4 = StateFullyInstalled, Bit 2048 = StateUninstalling, Bit 2 = StateUpdateRequired.
+                            // Installed games needing an update have flags like 6 (4 | 2) and must remain installed!
+                            let mut needs_update = false;
+                            if let Some(flags) = state_re
+                                .captures(&content)
+                                .and_then(|c| c.get(1))
+                                .and_then(|m| m.as_str().parse::<u32>().ok())
+                            {
+                                if (flags & 4) == 0 || (flags & 2048) != 0 {
+                                    continue;
+                                }
+                                needs_update = (flags & 2) != 0;
+                            }
                             let appid = appid_re
                                 .captures(&content)
                                 .and_then(|c| c.get(1))
@@ -670,16 +1416,20 @@ impl SteamScanner {
                                     },
                                 ];
 
-                                let last_played_str = last_played_raw.and_then(|ts| {
-                                    if ts > 0 {
-                                        chrono::DateTime::from_timestamp(ts, 0)
-                                            .map(|dt| dt.to_rfc3339())
-                                    } else {
-                                        None
-                                    }
-                                });
-
                                 let initial_playtime = playtimes.get(&appid).copied().unwrap_or(0);
+
+                                let last_played_str = if initial_playtime > 0 {
+                                    last_played_raw.and_then(|ts| {
+                                        if ts > 0 {
+                                            chrono::DateTime::from_timestamp(ts, 0)
+                                                .map(|dt| dt.to_rfc3339())
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                } else {
+                                    None
+                                };
 
                                 let game = Game {
                                     id: format!("steam_{}", appid),
@@ -691,6 +1441,7 @@ impl SteamScanner {
                                     executable_path: None,
                                     launch_arguments: None,
                                     is_installed: true,
+                                    needs_update,
                                     is_favorite: false,
                                     cover_image: cover,
                                     background_image: hero,

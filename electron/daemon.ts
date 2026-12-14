@@ -198,13 +198,28 @@ export async function invoke<T = any>(method: string, params: any = {}): Promise
       }
     });
 
-    // Request timeout (60 seconds)
+    // Long-running cloud/sync/backup/OAuth operations get a 10-minute timeout; standard RPCs stay at 60s
+    const longRunningMethods = new Set([
+      "trigger_cloud_sync",
+      "gdrive_sign_in_desktop",
+      "sync_all_libraries",
+      "sync_all_metadata",
+      "sync_all_achievements",
+      "sync_retroachievements",
+      "import_playnite_backup",
+      "export_portable_backup",
+      "import_portable_backup",
+      "force_push_cloud_save",
+      "restore_cloud_save_snapshot",
+      "download_app_update",
+    ]);
+    const timeoutMs = longRunningMethods.has(method) ? 600000 : 60000;
     setTimeout(() => {
       if (pendingRequests.has(id)) {
         pendingRequests.delete(id);
         reject(new Error(`RPC timeout waiting for response to '${method}'`));
       }
-    }, 60000);
+    }, timeoutMs);
   });
 }
 

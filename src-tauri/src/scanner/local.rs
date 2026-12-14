@@ -28,12 +28,13 @@ impl LocalScanner {
             if let Some(parent) = path.parent() {
                 let p_stem = parent.file_stem().and_then(|s| s.to_str()).unwrap_or("");
                 let p_lower = p_stem.to_lowercase();
-                // If parent is "bin" or "binaries" or "win64", go one higher
+                // If parent is "bin" or "binaries" or "win64" or "game", go one higher
                 let candidate_stem = if p_lower == "bin"
                     || p_lower == "binaries"
                     || p_lower == "win64"
                     || p_lower == "x64"
                     || p_lower == "win32"
+                    || p_lower == "game"
                 {
                     parent
                         .parent()
@@ -64,8 +65,8 @@ impl LocalScanner {
         let re_strip = Regex::new(r"(?i)[-_](?:win64|win32|x64|x86|shipping|launcher|release|final|v\d+.*)$").unwrap();
         let stripped = re_strip.replace_all(raw, "").to_string();
 
-        // Replace underscores and hyphens with spaces
-        let spaced = stripped.replace(['_', '-'], " ");
+        // Replace underscores, hyphens, and dot separators (e.g. "Vampire.Crawlers") with spaces
+        let spaced = stripped.replace(['_', '-', '.'], " ");
 
         // Insert spaces before PascalCase words (e.g. "DeadCells" -> "Dead Cells")
         let re_pascal = Regex::new(r"([a-z0-9])([A-Z])").unwrap();
@@ -91,6 +92,68 @@ impl LocalScanner {
             .join(" ")
     }
 
+    /// Returns true if a directory is a generic shared/system container rather than a single game's install folder.
+    pub fn is_generic_container_dir(dir: &Path) -> bool {
+        let Some(name) = dir.file_name().and_then(|s| s.to_str()) else {
+            return true;
+        };
+        let lower = name.trim().to_lowercase();
+        matches!(
+            lower.as_str(),
+            "" | "games"
+                | "windows"
+                | "linux"
+                | "apps"
+                | "applications"
+                | "desktop"
+                | "downloads"
+                | "documents"
+                | "program files"
+                | "program files (x86)"
+                | "common"
+                | "steamapps"
+                | "roms"
+                | "bin"
+                | "usr"
+                | "home"
+                | "opt"
+                | "local"
+                | "share"
+        )
+    }
+
+    /// Computes a local game's size on disk from its dedicated installation directory (walking out of
+    /// `Binaries`/`Win64`/`bin` subfolders when needed), falling back to the executable file size only
+    /// if the executable sits directly in a shared container folder.
+    pub fn resolve_game_install_size(install_dir: Option<&Path>, exe_path: Option<&Path>) -> Option<u64> {
+        let dir_candidate = install_dir
+            .filter(|d| d.is_dir())
+            .or_else(|| exe_path.and_then(|p| p.parent()).filter(|d| d.is_dir()));
+
+        if let Some(dir) = dir_candidate {
+            let dir_name = dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let effective_dir = if matches!(dir_name.as_str(), "bin" | "binaries" | "win64" | "x64" | "win32") {
+                dir.parent().filter(|p| p.is_dir()).unwrap_or(dir)
+            } else {
+                dir
+            };
+
+            if !Self::is_generic_container_dir(effective_dir) {
+                if let Some(folder_bytes) = crate::scanner::playnite::PlayniteScanner::compute_folder_size(effective_dir) {
+                    return Some(folder_bytes);
+                }
+            }
+        }
+
+        exe_path
+            .filter(|p| p.is_file())
+            .and_then(|p| fs::metadata(p).map(|m| m.len()).ok())
+    }
+
     /// Scans a single executable and generates a candidate Game struct
     pub fn scan_executable(exe_path_str: &str) -> Result<Game, String> {
         let path = Path::new(exe_path_str);
@@ -104,7 +167,7 @@ impl LocalScanner {
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
 
-        let file_size = fs::metadata(path).map(|m| m.len()).ok();
+        let size_on_disk = Self::resolve_game_install_size(path.parent(), Some(path));
 
         // Look for any existing .ico or icon image in the same directory
         let icon_image = Self::find_adjacent_icon(path);
@@ -116,6 +179,9 @@ impl LocalScanner {
             id,
             title,
             sorting_title: None,
+            #[cfg(target_os = "android")]
+            source: "Local".to_string(),
+            #[cfg(not(target_os = "android"))]
             source: "Manual".to_string(),
             source_id: None,
             install_directory: if parent_dir.is_empty() { None } else { Some(parent_dir) },
@@ -160,7 +226,7 @@ impl LocalScanner {
             hltb_main: None,
             hltb_extra: None,
             hltb_completionist: None,
-            size_on_disk: file_size,
+            size_on_disk,
             tags: Vec::new(),
             categories: Vec::new(),
             region: None,
@@ -236,15 +302,24 @@ impl LocalScanner {
                 if path.is_file() {
                     let mut is_candidate = false;
                     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                        if ext.eq_ignore_ascii_case("exe")
-                            || ext.eq_ignore_ascii_case("appimage")
-                            || ext.eq_ignore_ascii_case("sh")
-                            || ext.eq_ignore_ascii_case("bin")
+                        #[cfg(target_os = "android")]
                         {
-                            is_candidate = true;
+                            if ext.eq_ignore_ascii_case("exe") {
+                                is_candidate = true;
+                            }
+                        }
+                        #[cfg(not(target_os = "android"))]
+                        {
+                            if ext.eq_ignore_ascii_case("exe")
+                                || ext.eq_ignore_ascii_case("appimage")
+                                || ext.eq_ignore_ascii_case("sh")
+                                || ext.eq_ignore_ascii_case("bin")
+                            {
+                                is_candidate = true;
+                            }
                         }
                     }
-                    #[cfg(unix)]
+                    #[cfg(all(unix, not(target_os = "android")))]
                     {
                         use std::os::unix::fs::PermissionsExt;
                         if !is_candidate {

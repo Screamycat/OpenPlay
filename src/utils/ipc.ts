@@ -38,9 +38,105 @@ export interface WindowControls {
   startDragging: () => Promise<void>;
 }
 
+export interface AndroidInstalledApp {
+  packageName: string;
+  label: string;
+  isGame: boolean;
+  isEmulator: boolean;
+  isSteamRunner: boolean;
+  iconPath?: string | null;
+  versionName?: string;
+}
+
+export interface AndroidInstalledEmulator {
+  id: string;
+  name: string;
+  packageName: string;
+  executablePath: string;
+  emulatorType: "retroarch" | "standalone" | string;
+  platforms: string[];
+  iconPath?: string | null;
+}
+
+export interface AndroidInstalledSteamRunner {
+  id: string;
+  name: string;
+  packageName: string;
+  description: string;
+  iconPath?: string | null;
+}
+
+export interface AndroidLaunchResult {
+  ok: boolean;
+  packageName?: string;
+  error?: string;
+}
+
+export interface AndroidOverlayConfig {
+  autoLaunchOnDock: boolean;
+  dockDimTopScreen: boolean;
+  dockOledOffBottomScreen: boolean;
+  hotkeyCombo: "select_start" | "l1_r1_start" | "l3_r3" | string;
+  accentColorHex: string;
+}
+
+export interface AndroidOverlayStatus {
+  hasOverlayPermission: boolean;
+  isAccessibilityEnabled: boolean;
+  hasWriteSettings: boolean;
+  isDocked: boolean;
+  hasSecondaryDisplay: boolean;
+  pendingEnterConsoleMode?: boolean;
+  config: AndroidOverlayConfig;
+}
+
+export interface AndroidBridgeAPI {
+  listInstalledApps: (includeNonGames?: boolean) => Promise<AndroidInstalledApp[]>;
+  listInstalledEmulators: () => Promise<AndroidInstalledEmulator[]>;
+  listInstalledSteamRunners: () => Promise<AndroidInstalledSteamRunner[]>;
+  launchNativeApp: (gameId: string, packageName: string) => Promise<AndroidLaunchResult>;
+  launchEmulatorRom: (
+    gameId: string,
+    emulatorPackage: string,
+    romPath: string,
+    coreName?: string
+  ) => Promise<AndroidLaunchResult>;
+  launchSteamRunner: (
+    gameId: string,
+    runnerPackage: string,
+    steamAppId?: string,
+    gameTitle?: string,
+    store?: string,
+    launchArgs?: string
+  ) => Promise<AndroidLaunchResult>;
+  hasUsageAccess: () => Promise<boolean>;
+  openUsageAccessSettings: () => Promise<void>;
+  hasAllFilesAccess: () => Promise<boolean>;
+  openAllFilesAccessSettings: () => Promise<void>;
+  listStorageVolumes?: () => Promise<Array<{ name: string; path: string; kind: string }>>;
+  updateSecondaryDisplay?: (payload: {
+    title: string;
+    backgroundUrl: string;
+    logoUrl: string;
+    coverUrl: string;
+    isConsoleMode: boolean;
+    consoleStage?: string;
+    accentColorHex?: string;
+    enabled: boolean;
+    oledOff?: boolean;
+  }) => Promise<void>;
+  getOverlayStatus?: () => Promise<AndroidOverlayStatus>;
+  saveOverlayConfig?: (partial: Partial<AndroidOverlayConfig>) => Promise<AndroidOverlayConfig>;
+  openOverlayPermissionSettings?: () => Promise<void>;
+  openAccessibilitySettings?: () => Promise<void>;
+  openWriteSettings?: () => Promise<void>;
+  toggleGlobalOverlay?: () => Promise<void>;
+}
+
 declare global {
   interface Window {
     openplayAPI?: {
+      platform?: "desktop" | "android";
       invoke: (command: string, args?: any) => Promise<any>;
       listen: (event: string, callback: (eventData: { payload: any }) => void) => () => void;
       convertFileSrc: (filePath: string) => string;
@@ -55,9 +151,20 @@ declare global {
       getAudioOutputs?: () => Promise<AudioOutputInfo[]>;
       setAudioOutput?: (sinkId?: string) => Promise<boolean>;
       restoreAudioOutput?: () => Promise<void>;
+      openExternalOAuth?: (url: string) => Promise<void>;
+      android?: AndroidBridgeAPI;
     };
     __TAURI_INTERNALS__?: any;
   }
+}
+
+export function isAndroidPlatform(): boolean {
+  return typeof window !== "undefined" && window.openplayAPI?.platform === "android";
+}
+
+export function getAndroidBridge(): AndroidBridgeAPI | null {
+  if (typeof window === "undefined") return null;
+  return window.openplayAPI?.android ?? null;
 }
 
 export type FilePickerCommand =

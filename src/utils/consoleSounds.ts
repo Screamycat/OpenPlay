@@ -1,9 +1,23 @@
 // Zero-dependency Web Audio API synthesizer for subtle Console Mode UI audio cues
 
 let audioCtx: AudioContext | null = null;
+let audioIdleSuspendTimer: number | null = null;
 let soundsEnabled = true;
 let soundsVolume = 0.5;
 let soundsSuspended = false;
+
+function scheduleAudioCtxIdleSuspend(delayMs = 1800) {
+  if (typeof window === "undefined") return;
+  if (audioIdleSuspendTimer !== null) {
+    window.clearTimeout(audioIdleSuspendTimer);
+  }
+  audioIdleSuspendTimer = window.setTimeout(() => {
+    audioIdleSuspendTimer = null;
+    if (audioCtx && audioCtx.state === "running") {
+      audioCtx.suspend().catch(() => {});
+    }
+  }, delayMs);
+}
 
 export function configureConsoleSounds(
   enabled: boolean,
@@ -13,18 +27,33 @@ export function configureConsoleSounds(
   soundsEnabled = enabled;
   soundsVolume = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 0.5));
   soundsSuspended = suspended;
+  if ((!enabled || suspended || soundsVolume <= 0.001) && audioCtx && audioCtx.state === "running") {
+    audioCtx.suspend().catch(() => {});
+  }
 }
 
 function getContext(): AudioContext | null {
-  if (!soundsEnabled || soundsSuspended || soundsVolume <= 0.001) return null;
+  if (
+    !soundsEnabled ||
+    soundsSuspended ||
+    soundsVolume <= 0.001 ||
+    appBackgrounded ||
+    (typeof document !== "undefined" && document.visibilityState === "hidden")
+  ) {
+    return null;
+  }
   if (typeof window === "undefined") return null;
   const Ctx = window.AudioContext || (window as any).webkitAudioContext;
   if (!Ctx) return null;
   if (!audioCtx) {
     try {
-      audioCtx = new Ctx();
+      audioCtx = new Ctx({ latencyHint: "balanced" });
     } catch {
-      return null;
+      try {
+        audioCtx = new Ctx();
+      } catch {
+        return null;
+      }
     }
   }
   if (audioCtx.state === "suspended") {
@@ -55,7 +84,7 @@ function playTone(opts: {
     osc.frequency.exponentialRampToValueAtTime(opts.freqEnd, now + opts.duration);
   }
 
-  const peak = opts.gainPeak * soundsVolume;
+  const peak = Math.min(0.85, opts.gainPeak * 2.6 * soundsVolume);
   gain.gain.setValueAtTime(0.0001, now);
   gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), now + 0.008);
   gain.gain.exponentialRampToValueAtTime(0.0001, now + opts.duration);
@@ -73,6 +102,11 @@ function playTone(opts: {
 
   osc.start(now);
   osc.stop(now + opts.duration + 0.02);
+
+  // Suspend the Web Audio context shortly after short UI cues finish so Chromium's
+  // real-time AudioOutputDevice thread & Android audioserver go completely to sleep at idle!
+  const endDelayMs = Math.ceil(((opts.delay || 0) + opts.duration) * 1000) + 1500;
+  scheduleAudioCtxIdleSuspend(endDelayMs);
 }
 
 /** Crisp soft tick when moving focus between game cards or buttons */
@@ -174,9 +208,68 @@ export function playLaunch(): void {
 let musicCtx: AudioContext | null = null;
 let musicMasterGain: GainNode | null = null;
 let musicInterval: number | null = null;
+let musicSuspendTimer: number | null = null;
+let musicShouldBePlaying = false;
 let musicAudioEl: HTMLAudioElement | null = null;
 let musicCurrentSrc: string | null = null;
 let musicChordIndex = 0;
+let appBackgrounded = false;
+
+export function setConsoleAudioBackgrounded(bg: boolean): void {
+  appBackgrounded = bg;
+  if (bg) {
+    if (musicInterval !== null) {
+      window.clearInterval(musicInterval);
+      musicInterval = null;
+    }
+    if (audioCtx && audioCtx.state === "running") {
+      audioCtx.suspend().catch(() => {});
+    }
+    if (musicCtx && musicCtx.state === "running") {
+      musicCtx.suspend().catch(() => {});
+    }
+    if (musicAudioEl && !musicAudioEl.paused) {
+      try {
+        musicAudioEl.pause();
+      } catch {}
+    }
+    // Pause any unmuted <video> (e.g. Console boot splash) immediately when app leaves foreground
+    if (typeof document !== "undefined") {
+      document.querySelectorAll("video").forEach((v) => {
+        if (!v.muted && !v.paused) {
+          try {
+            v.pause();
+          } catch {}
+        }
+      });
+    }
+  } else if (musicShouldBePlaying) {
+    if (musicAudioEl && musicCurrentSrc) {
+      musicAudioEl.play().catch(() => {});
+    } else if (musicCtx) {
+      if (musicCtx.state === "suspended") {
+        musicCtx.resume().catch(() => {});
+      }
+      if (musicInterval === null) {
+        triggerAmbientPadChord(1);
+        musicInterval = window.setInterval(() => {
+          triggerAmbientPadChord(1);
+        }, 7800);
+      }
+    }
+  }
+}
+
+if (typeof window !== "undefined") {
+  (window as any).__openplaySetAppBackgrounded = setConsoleAudioBackgrounded;
+  window.addEventListener("pagehide", () => setConsoleAudioBackgrounded(true));
+}
+
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    setConsoleAudioBackgrounded(document.visibilityState === "hidden");
+  });
+}
 
 // Warm atmospheric major-9 / sus2 ambient voicings (Hz)
 const AMBIENT_CHORDS: number[][] = [
@@ -187,16 +280,28 @@ const AMBIENT_CHORDS: number[][] = [
 ];
 
 function stopSynthMusic() {
+  musicShouldBePlaying = false;
   if (musicInterval !== null) {
     window.clearInterval(musicInterval);
     musicInterval = null;
+  }
+  if (musicSuspendTimer !== null) {
+    window.clearTimeout(musicSuspendTimer);
+    musicSuspendTimer = null;
   }
   if (musicMasterGain && musicCtx) {
     try {
       const now = musicCtx.currentTime;
       musicMasterGain.gain.cancelScheduledValues(now);
-      musicMasterGain.gain.setTargetAtTime(0.0001, now, 0.25);
+      musicMasterGain.gain.setTargetAtTime(0.0001, now, 0.12);
     } catch {}
+    // Suspend AudioContext after fade-out so real-time AudioOutputDevice / audioserver drops to 0% CPU!
+    musicSuspendTimer = window.setTimeout(() => {
+      musicSuspendTimer = null;
+      if (!musicShouldBePlaying && musicCtx && musicCtx.state === "running") {
+        musicCtx.suspend().catch(() => {});
+      }
+    }, 450);
   }
 }
 
@@ -209,6 +314,13 @@ function stopCustomAudioMusic() {
 }
 
 function triggerAmbientPadChord(volume: number) {
+  if (
+    appBackgrounded ||
+    !musicShouldBePlaying ||
+    (typeof document !== "undefined" && document.visibilityState === "hidden")
+  ) {
+    return;
+  }
   if (!musicCtx || !musicMasterGain) return;
   if (musicCtx.state === "suspended") {
     musicCtx.resume().catch(() => {});
@@ -222,9 +334,9 @@ function triggerAmbientPadChord(volume: number) {
 
   const filter = musicCtx.createBiquadFilter();
   filter.type = "lowpass";
-  filter.frequency.setValueAtTime(340, now);
-  filter.frequency.linearRampToValueAtTime(620, now + chordDuration * 0.45);
-  filter.frequency.linearRampToValueAtTime(300, now + chordDuration);
+  filter.frequency.setValueAtTime(480, now);
+  filter.frequency.linearRampToValueAtTime(920, now + chordDuration * 0.45);
+  filter.frequency.linearRampToValueAtTime(420, now + chordDuration);
   filter.connect(musicMasterGain);
 
   chord.forEach((freq, idx) => {
@@ -236,7 +348,7 @@ function triggerAmbientPadChord(volume: number) {
     // Gentle detune for lush pad warmth
     osc.detune.setValueAtTime((idx - 1.5) * 4.5, now);
 
-    const perVoicePeak = (0.042 / chord.length) * Math.max(0.05, volume);
+    const perVoicePeak = (0.24 / chord.length) * Math.max(0.05, volume);
     noteGain.gain.setValueAtTime(0.0001, now);
     noteGain.gain.linearRampToValueAtTime(perVoicePeak, now + 2.8);
     noteGain.gain.linearRampToValueAtTime(perVoicePeak * 0.8, now + chordDuration - 2.6);
@@ -270,9 +382,16 @@ export function configureConsoleMusic(opts: {
     return;
   }
 
+  // Remember desired music state, but do not spin up AudioContext while app is backgrounded
+  if (appBackgrounded || (typeof document !== "undefined" && document.visibilityState === "hidden")) {
+    musicShouldBePlaying = true;
+    return;
+  }
+
   // Mode A: Custom local audio file
   if (opts.customSrc) {
     stopSynthMusic();
+    musicShouldBePlaying = true;
     if (!musicAudioEl) {
       musicAudioEl = new Audio();
       musicAudioEl.loop = true;
@@ -282,7 +401,7 @@ export function configureConsoleMusic(opts: {
       musicAudioEl.src = opts.customSrc;
     }
     musicAudioEl.volume = clampedVol;
-    if (musicAudioEl.paused) {
+    if (musicAudioEl.paused && (typeof document === "undefined" || document.visibilityState === "visible")) {
       musicAudioEl.play().catch(() => {});
     }
     return;
@@ -290,19 +409,36 @@ export function configureConsoleMusic(opts: {
 
   // Mode B: Built-in subtle ambient synthesizer
   stopCustomAudioMusic();
+  musicShouldBePlaying = true;
+  if (musicSuspendTimer !== null) {
+    window.clearTimeout(musicSuspendTimer);
+    musicSuspendTimer = null;
+  }
   if (typeof window === "undefined") return;
   const Ctx = window.AudioContext || (window as any).webkitAudioContext;
   if (!Ctx) return;
 
   if (!musicCtx) {
     try {
-      musicCtx = new Ctx();
+      musicCtx = new Ctx({ latencyHint: "playback" });
       musicMasterGain = musicCtx.createGain();
       musicMasterGain.gain.setValueAtTime(0.0001, musicCtx.currentTime);
       musicMasterGain.connect(musicCtx.destination);
     } catch {
-      return;
+      try {
+        musicCtx = new Ctx();
+        musicMasterGain = musicCtx.createGain();
+        musicMasterGain.gain.setValueAtTime(0.0001, musicCtx.currentTime);
+        musicMasterGain.connect(musicCtx.destination);
+      } catch {
+        return;
+      }
     }
+  } else if (
+    musicCtx.state === "suspended" &&
+    (typeof document === "undefined" || document.visibilityState === "visible")
+  ) {
+    musicCtx.resume().catch(() => {});
   }
 
   if (musicMasterGain && musicCtx) {

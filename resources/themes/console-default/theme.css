@@ -10,8 +10,8 @@
   --console-panel: rgba(11, 13, 20, 0.82);
   --console-card-radius: var(--theme-card-radius, 16px);
   --console-card-aspect: 2 / 3;
-  --console-hero-dim: var(--theme-opt-background_dim, 0.45);
-  --console-hero-blur: var(--theme-opt-background_blur, 0px);
+  --console-hero-dim: var(--theme-opt-background_dim, 0.22);
+  --console-hero-blur: var(--theme-opt-background_blur, 2px);
   --console-safe-width: 2200px;
 }
 

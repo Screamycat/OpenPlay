@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+#[cfg(not(target_os = "android"))]
 use tauri::{AppHandle, Emitter};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,6 +111,45 @@ pub fn get_filesystem_roots_core() -> Result<Vec<FsRootEntry>, String> {
         }
     }
 
+    #[cfg(target_os = "android")]
+    {
+        let internal = Path::new("/storage/emulated/0");
+        if internal.exists() {
+            roots.push(FsRootEntry {
+                name: "Internal Storage".to_string(),
+                path: "/storage/emulated/0".to_string(),
+                kind: "home".to_string(),
+            });
+        }
+        // Best-effort scan of /storage for removable SD cards (also supplemented by Android StorageManager in the UI)
+        if let Ok(entries) = std::fs::read_dir("/storage") {
+            for entry in entries.flatten() {
+                let ep = entry.path();
+                if let Some(name) = ep.file_name().map(|n| n.to_string_lossy().to_string()) {
+                    let lower = name.to_lowercase();
+                    if lower == "emulated" || lower == "self" || lower.contains("emulated") {
+                        continue;
+                    }
+                    if ep.is_dir() {
+                        roots.push(FsRootEntry {
+                            name: format!("SD Card ({})", name),
+                            path: ep.to_string_lossy().to_string(),
+                            kind: "drive".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+        let app_data = crate::paths::app_data_dir();
+        if app_data.exists() {
+            roots.push(FsRootEntry {
+                name: "OpenPlay Data".to_string(),
+                path: app_data.to_string_lossy().to_string(),
+                kind: "folder".to_string(),
+            });
+        }
+    }
+
     #[cfg(target_os = "windows")]
     {
         for letter in b'A'..=b'Z' {
@@ -124,7 +164,7 @@ pub fn get_filesystem_roots_core() -> Result<Vec<FsRootEntry>, String> {
         }
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(all(not(target_os = "windows"), not(target_os = "android")))]
     {
         roots.push(FsRootEntry {
             name: "Root (/)".to_string(),
@@ -258,9 +298,20 @@ pub fn list_directory_entries_core(
     filter: Option<String>,
     show_hidden: bool,
 ) -> Result<FsDirectoryListing, String> {
+    let default_dir = || -> PathBuf {
+        #[cfg(target_os = "android")]
+        {
+            let ext = PathBuf::from("/storage/emulated/0");
+            if ext.exists() {
+                return ext;
+            }
+        }
+        dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
+    };
+
     let target_dir: PathBuf = match path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(p) => PathBuf::from(p),
-        None => dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")),
+        None => default_dir(),
     };
 
     let resolved_dir = if target_dir.is_file() {
@@ -271,7 +322,7 @@ pub fn list_directory_entries_core(
     } else if target_dir.exists() {
         target_dir
     } else {
-        dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
+        default_dir()
     };
 
     let parent_path = resolved_dir
@@ -339,6 +390,7 @@ pub fn list_directory_entries_core(
 
 /// Starts a lightweight background thread on Linux to read `/dev/input/js*` or `/dev/input/event*`
 /// gamepads so controllers work even on Linux WebKitGTK builds compiled without `libmanette`.
+#[cfg(not(target_os = "android"))]
 pub fn start_native_gamepad_watcher(
     app_handle: AppHandle,
     shared_state: Arc<Mutex<NativeGamepadSnapshot>>,

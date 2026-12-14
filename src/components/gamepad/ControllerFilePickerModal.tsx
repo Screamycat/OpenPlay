@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { getAndroidBridge, isAndroidPlatform, listen } from "../../utils/ipc";
 import {
   LogicalControllerAction,
   NavigationDirection,
@@ -18,6 +19,7 @@ import {
   Eye,
   EyeOff,
   FolderCheck,
+  ShieldAlert,
 } from "lucide-react";
 
 export interface FsRootEntry {
@@ -77,6 +79,9 @@ export const ControllerFilePickerModal: React.FC<ControllerFilePickerModalProps>
   const [entryIdx, setEntryIdx] = useState(0);
   const [selectedMultiPaths, setSelectedMultiPaths] = useState<string[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [hasAllFilesAccess, setHasAllFilesAccess] = useState<boolean>(true);
+  const isAndroid = isAndroidPlatform();
+  const androidBridge = getAndroidBridge();
 
   const loadDirectory = useCallback(
     async (targetPath?: string, hidden = showHidden) => {
@@ -98,17 +103,68 @@ export const ControllerFilePickerModal: React.FC<ControllerFilePickerModalProps>
     [request, showHidden]
   );
 
+  const loadRootsAndStorage = useCallback(async () => {
+    const merged: FsRootEntry[] = [];
+    const seen = new Set<string>();
+    const pushUnique = (entry: FsRootEntry) => {
+      const key = entry.path.replace(/\/+$/, "") || "/";
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(entry);
+      }
+    };
+
+    if (isAndroid && androidBridge) {
+      try {
+        const ok = await androidBridge.hasAllFilesAccess();
+        setHasAllFilesAccess(Boolean(ok));
+      } catch {}
+      try {
+        const volumes = (await androidBridge.listStorageVolumes?.()) || [];
+        for (const v of volumes) {
+          pushUnique({ name: v.name, path: v.path, kind: v.kind || "drive" });
+        }
+      } catch {}
+    }
+
+    try {
+      const rustRoots = (await invoke<FsRootEntry[]>("get_filesystem_roots")) || [];
+      for (const r of rustRoots) {
+        pushUnique(r);
+      }
+    } catch {}
+
+    setRoots(merged);
+  }, [isAndroid, androidBridge]);
+
   useEffect(() => {
     if (!request) return;
     setSelectedMultiPaths([]);
     setActivePane("entries");
     setRootIdx(0);
     setEntryIdx(0);
-    invoke<FsRootEntry[]>("get_filesystem_roots")
-      .then((r) => setRoots(r || []))
-      .catch(() => {});
+    loadRootsAndStorage();
     loadDirectory(undefined, showHidden);
   }, [request]);
+
+  useEffect(() => {
+    if (!request || !isAndroid || !androidBridge) return;
+    let unlisten: (() => void) | null = null;
+    listen<{ hasAllFilesAccess?: boolean }>("android-activity-resumed", (event) => {
+      if (typeof event.payload?.hasAllFilesAccess === "boolean") {
+        setHasAllFilesAccess(event.payload.hasAllFilesAccess);
+      }
+      loadRootsAndStorage();
+      loadDirectory(listing?.current_path, showHidden);
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, [request, isAndroid, androidBridge, listing?.current_path, showHidden, loadRootsAndStorage, loadDirectory]);
 
   // Combined list of navigable rows in the right pane:
   // If parent_path exists, index 0 is ".. (Parent Directory)", followed by listing.entries
@@ -280,17 +336,17 @@ export const ControllerFilePickerModal: React.FC<ControllerFilePickerModalProps>
   return (
     <div
       data-gamepad-zone="file-picker"
-      className="fixed inset-0 z-[125] flex items-center justify-center p-6 bg-black/65 backdrop-blur-md animate-in fade-in duration-150 select-none"
+      className="fixed inset-0 z-[125] flex items-center justify-center p-2 lg:p-6 bg-black/65 backdrop-blur-md animate-in fade-in duration-150 select-none"
       onClick={() =>
         request.onResolve(request.mode === "multiple_files" ? [] : null)
       }
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-4xl h-[78vh] rounded-2xl bg-[#0e1018]/95 border border-white/15 shadow-2xl flex flex-col overflow-hidden backdrop-blur-2xl"
+        className="w-full max-w-4xl h-[94vh] lg:h-[78vh] rounded-2xl bg-[#0e1018]/95 border border-white/15 shadow-2xl flex flex-col overflow-hidden backdrop-blur-2xl"
       >
         {/* Modal Header */}
-        <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between bg-black/30">
+        <div className="px-4 py-2.5 lg:px-5 lg:py-3.5 border-b border-white/10 flex items-center justify-between bg-black/30 shrink-0">
           <div className="flex items-center space-x-2.5 min-w-0">
             <Folder className="w-4 h-4 theme-accent-text shrink-0" />
             <h3 className="text-sm font-bold text-white truncate">
@@ -367,10 +423,29 @@ export const ControllerFilePickerModal: React.FC<ControllerFilePickerModalProps>
           )}
         </div>
 
+        {/* Android All Files Access Banner (when permission not granted) */}
+        {isAndroid && !hasAllFilesAccess && androidBridge && (
+          <div className="px-4 py-2 bg-amber-500/15 border-b border-amber-500/30 flex items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center space-x-2 text-xs text-amber-200 min-w-0">
+              <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+              <span className="truncate">
+                Grant <strong>All Files Access</strong> so OpenPlay can see Games / ROMs folders on Internal Storage &amp; SD Card.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => androidBridge.openAllFilesAccessSettings()}
+              className="px-3 py-1 rounded-lg bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/40 text-amber-100 text-xs font-bold shrink-0 cursor-pointer"
+            >
+              Grant Access
+            </button>
+          </div>
+        )}
+
         {/* Split Body: Left Roots Sidebar + Right Directory Contents */}
         <div className="flex-1 flex overflow-hidden">
           {/* Quick Locations Sidebar */}
-          <div className="w-56 border-r border-white/10 bg-black/20 overflow-y-auto p-2.5 space-y-1 shrink-0">
+          <div className="w-44 lg:w-56 border-r border-white/10 bg-black/20 overflow-y-auto p-2 lg:p-2.5 space-y-1 shrink-0">
             <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
               Locations
             </div>

@@ -125,74 +125,8 @@ pub async fn run_daemon() {
         let gp_clone = native_gamepad.clone();
 
         tokio::spawn(async move {
-            // Fast-path direct JSON serialization for large library responses to avoid
-            // allocating a huge intermediate serde_json::Value DOM tree in RAM.
-            let direct_json: Option<Result<String, String>> = match req.method.as_str() {
-                "get_games" | "get_all_games" => Some(
-                    crate::sync_and_get_all_games_core(&db_clone)
-                        .and_then(|games| serde_json::to_string(&games).map_err(|e| e.to_string())),
-                ),
-                "get_games_page" => {
-                    let limit = req
-                        .params
-                        .get("limit")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(200) as usize;
-                    let offset = req
-                        .params
-                        .get("offset")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0) as usize;
-                    let include_heavy = req
-                        .params
-                        .get("includeHeavyFields")
-                        .or_else(|| req.params.get("include_heavy_fields"))
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    Some(
-                        crate::sync_and_get_games_page_core(&db_clone, limit, offset, include_heavy)
-                            .and_then(|page| serde_json::to_string(&page).map_err(|e| e.to_string())),
-                    )
-                }
-                _ => None,
-            };
-
-            if let Some(raw_res) = direct_json {
-                let json_line = match raw_res {
-                    Ok(raw_result) => match req.id {
-                        Some(id) => format!("{{\"id\":{},\"result\":{}}}", id, raw_result),
-                        None => format!("{{\"id\":null,\"result\":{}}}", raw_result),
-                    },
-                    Err(err) => {
-                        let resp = RpcResponse {
-                            id: req.id,
-                            result: None,
-                            error: Some(err),
-                        };
-                        serde_json::to_string(&resp).unwrap_or_default()
-                    }
-                };
-                if !json_line.is_empty() {
-                    let _ = stdout_tx_clone.send(json_line).await;
-                }
-                return;
-            }
-
-            let res = handle_rpc_call(&req.method, req.params, &db_clone, &emitter_clone, &gp_clone).await;
-            let resp = match res {
-                Ok(val) => RpcResponse {
-                    id: req.id,
-                    result: Some(val),
-                    error: None,
-                },
-                Err(err) => RpcResponse {
-                    id: req.id,
-                    result: None,
-                    error: Some(err),
-                },
-            };
-
-            if let Ok(json_line) = serde_json::to_string(&resp) {
+            let json_line = execute_rpc_request(req, &db_clone, &emitter_clone, &gp_clone).await;
+            if !json_line.is_empty() {
                 let _ = stdout_tx_clone.send(json_line).await;
             }
         });
@@ -201,38 +135,108 @@ pub async fn run_daemon() {
     eprintln!("[openplay-core] Stdin closed (EOF). Shutting down daemon gracefully...");
 }
 
-fn detect_os_pretty_name() -> String {
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(content) = std::fs::read_to_string("/etc/os-release") {
-            for line in content.lines() {
-                if let Some(val) = line.strip_prefix("PRETTY_NAME=") {
-                    let clean = val.trim().trim_matches('"').trim_matches('\'').trim();
-                    if !clean.is_empty() {
-                        return clean.to_string();
-                    }
-                }
-            }
+/// Parses and executes a single JSON-RPC request line (shared by Desktop Electron stdio and Android JNI).
+pub async fn execute_rpc_line(
+    raw_json: &str,
+    db: &Arc<Database>,
+    emitter: &DaemonEmitter,
+    native_gamepad: &Arc<std::sync::Mutex<crate::gamepad::NativeGamepadSnapshot>>,
+) -> String {
+    let trimmed = raw_json.trim();
+    let req: RpcRequest = match serde_json::from_str(trimmed) {
+        Ok(r) => r,
+        Err(e) => {
+            let resp = RpcResponse {
+                id: None,
+                result: None,
+                error: Some(format!("Failed to parse RPC request: {}", e)),
+            };
+            return serde_json::to_string(&resp).unwrap_or_default();
         }
-        return "Linux".to_string();
+    };
+    execute_rpc_request(req, db, emitter, native_gamepad).await
+}
+
+async fn execute_rpc_request(
+    req: RpcRequest,
+    db_clone: &Arc<Database>,
+    emitter_clone: &DaemonEmitter,
+    gp_clone: &Arc<std::sync::Mutex<crate::gamepad::NativeGamepadSnapshot>>,
+) -> String {
+    // Fast-path direct JSON serialization for large library responses to avoid
+    // allocating a huge intermediate serde_json::Value DOM tree in RAM.
+    let direct_json: Option<Result<String, String>> = match req.method.as_str() {
+        "get_games" | "get_all_games" => Some(
+            crate::sync_and_get_all_games_core(db_clone)
+                .and_then(|games| serde_json::to_string(&games).map_err(|e| e.to_string())),
+        ),
+        "get_games_page" => {
+            let limit = req
+                .params
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(200) as usize;
+            let offset = req
+                .params
+                .get("offset")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+            let include_heavy = req
+                .params
+                .get("includeHeavyFields")
+                .or_else(|| req.params.get("include_heavy_fields"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            Some(
+                crate::sync_and_get_games_page_core(db_clone, limit, offset, include_heavy)
+                    .and_then(|page| serde_json::to_string(&page).map_err(|e| e.to_string())),
+            )
+        }
+        _ => None,
+    };
+
+    if let Some(raw_res) = direct_json {
+        return match raw_res {
+            Ok(raw_result) => match req.id {
+                Some(id) => format!("{{\"id\":{},\"result\":{}}}", id, raw_result),
+                None => format!("{{\"id\":null,\"result\":{}}}", raw_result),
+            },
+            Err(err) => {
+                let resp = RpcResponse {
+                    id: req.id,
+                    result: None,
+                    error: Some(err),
+                };
+                serde_json::to_string(&resp).unwrap_or_default()
+            }
+        };
     }
-    #[cfg(target_os = "windows")]
-    {
-        return sysinfo::System::long_os_version().unwrap_or_else(|| "Windows".to_string());
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    {
-        return std::env::consts::OS.to_string();
-    }
+
+    let res = handle_rpc_call(&req.method, req.params, db_clone, emitter_clone, gp_clone).await;
+    let resp = match res {
+        Ok(val) => RpcResponse {
+            id: req.id,
+            result: Some(val),
+            error: None,
+        },
+        Err(err) => RpcResponse {
+            id: req.id,
+            result: None,
+            error: Some(err),
+        },
+    };
+
+    serde_json::to_string(&resp).unwrap_or_default()
+}
+
+fn detect_os_pretty_name() -> String {
+    crate::paths::device_os_version()
 }
 
 /// Applies optional initial settings written by the OpenPlay custom installer wizard
 /// (`<data_dir>/OpenPlay/installer-seed.json`) non-destructively on first launch.
 fn apply_installer_seed_if_present(db: &Database) {
-    let seed_path = dirs::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("OpenPlay")
-        .join("installer-seed.json");
+    let seed_path = crate::paths::app_data_dir().join("installer-seed.json");
 
     if !seed_path.exists() {
         return;
@@ -306,16 +310,26 @@ fn apply_installer_seed_if_present(db: &Database) {
     let _ = std::fs::remove_file(&seed_path);
 }
 
-fn spawn_background_workers(db: Arc<Database>, emitter: DaemonEmitter) {
+pub fn spawn_background_workers(db: Arc<Database>, emitter: DaemonEmitter) {
     tokio::spawn(async move {
-        // Initial grace period for UI startup
-        tokio::time::sleep(tokio::time::Duration::from_secs(4)).await;
+        // Initial grace period for UI startup (longer on Android so Console boot splash,
+        // profile selection, and initial scrolling never compete with heavy sync/backup I/O)
+        let startup_grace_secs = if cfg!(target_os = "android") { 12 } else { 4 };
+        tokio::time::sleep(tokio::time::Duration::from_secs(startup_grace_secs)).await;
 
         // Startup library sync if enabled
         if let Ok(cfg) = db.get_app_config() {
             if cfg.sync_on_startup.unwrap_or(true) {
                 eprintln!("[BackgroundSync] Running startup library sync across connected providers...");
-                let _ = crate::sync_all_libraries_core(None, &db, false).await;
+                emit_task_progress(&emitter, "startup_library_sync", "Syncing Libraries", Some("Checking connected storefronts"), None, None, "running");
+                match crate::sync_all_libraries_core(None, &db, false).await {
+                    Ok(_) => {
+                        emit_task_progress(&emitter, "startup_library_sync", "Libraries Synced", None, Some(1), Some(1), "completed");
+                    }
+                    Err(e) => {
+                        emit_task_progress(&emitter, "startup_library_sync", "Library Sync Failed", Some(&e), None, None, "error");
+                    }
+                }
                 emitter.emit("library-updated", &serde_json::json!({}));
             }
         }
@@ -343,12 +357,16 @@ fn spawn_background_workers(db: Arc<Database>, emitter: DaemonEmitter) {
 
                 if is_due {
                     eprintln!("[AutoBackup] Creating periodic automated database backup...");
+                    emit_task_progress(&emitter, "auto_backup", "Database Backup", Some("Creating automatic snapshot"), None, None, "running");
                     if let Ok(info) = db.create_backup(None, true) {
                         eprintln!("[AutoBackup] Snapshot saved: {} ({} bytes, {} games)", info.filename, info.size_bytes, info.game_count);
                         cfg.last_backup_time = Some(chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
                         let _ = db.save_app_config(&cfg);
                         let retention = cfg.backup_retention_count.unwrap_or(5) as usize;
                         let _ = db.prune_backups(retention);
+                        emit_task_progress(&emitter, "auto_backup", "Backup Saved", None, Some(1), Some(1), "completed");
+                    } else {
+                        emit_task_progress(&emitter, "auto_backup", "Backup Failed", None, None, None, "error");
                     }
                 }
             }
@@ -360,12 +378,41 @@ fn spawn_background_workers(db: Arc<Database>, emitter: DaemonEmitter) {
         if run_cloud_on_startup {
             if let Ok(status) = cloud_sync::get_cloud_sync_status(&db) {
                 if status.enabled && status.is_folder_valid {
-                    if let Some(folder) = status.folder_path {
-                        eprintln!("[CloudSync] Executing startup cloud sync from {:?}", folder);
-                        let p = PathBuf::from(folder);
-                        if let Ok(summary) = cloud_sync::sync_cloud_directory(&db, &p) {
+                    let label = if status.provider == "gdrive" { "Google Drive Sync" } else { "Cloud Sync" };
+                    eprintln!("[CloudSync] Executing startup cloud sync (provider: {})", status.provider);
+                    emit_task_progress(&emitter, "cloud_sync", label, Some("Connecting..."), None, None, "running");
+                    let em_prog = emitter.clone();
+                    let label_owned = label.to_string();
+                    match cloud_sync::sync_active_cloud_with_progress(&db, move |phase, done, total| {
+                        em_prog.emit(
+                            "gdrive-sync-progress",
+                            &serde_json::json!({ "phase": phase, "done": done, "total": total }),
+                        );
+                        let detail = match phase {
+                            "pull" => Some(format!("Downloading {}/{}", done, total)),
+                            "push" => Some(format!("Uploading {}/{}", done, total)),
+                            "merge" => Some("Merging library".to_string()),
+                            _ => None,
+                        };
+                        emit_task_progress(
+                            &em_prog,
+                            "cloud_sync",
+                            &label_owned,
+                            detail.as_deref(),
+                            if total > 0 { Some(done) } else { None },
+                            if total > 0 { Some(total) } else { None },
+                            "running",
+                        );
+                    })
+                    .await
+                    {
+                        Ok(summary) => {
+                            emit_task_progress(&emitter, "cloud_sync", label, Some("Up to date"), Some(1), Some(1), "completed");
                             emitter.emit("cloud-sync-completed", &summary);
                             emitter.emit("library-updated", &serde_json::json!({}));
+                        }
+                        Err(e) => {
+                            emit_task_progress(&emitter, "cloud_sync", label, Some(&e), None, None, "error");
                         }
                     }
                 }
@@ -400,11 +447,40 @@ fn spawn_background_workers(db: Arc<Database>, emitter: DaemonEmitter) {
                 last_cloud_sync_tick = std::time::Instant::now();
                 if let Ok(status) = cloud_sync::get_cloud_sync_status(&db) {
                     if status.enabled && status.is_folder_valid {
-                        if let Some(folder) = status.folder_path {
-                            let p = PathBuf::from(folder);
-                            if let Ok(summary) = cloud_sync::sync_cloud_directory(&db, &p) {
+                        let label = if status.provider == "gdrive" { "Google Drive Sync" } else { "Cloud Sync" };
+                        emit_task_progress(&emitter, "cloud_sync", label, Some("Syncing..."), None, None, "running");
+                        let em_prog = emitter.clone();
+                        let label_owned = label.to_string();
+                        match cloud_sync::sync_active_cloud_with_progress(&db, move |phase, done, total| {
+                            em_prog.emit(
+                                "gdrive-sync-progress",
+                                &serde_json::json!({ "phase": phase, "done": done, "total": total }),
+                            );
+                            let detail = match phase {
+                                "pull" => Some(format!("Downloading {}/{}", done, total)),
+                                "push" => Some(format!("Uploading {}/{}", done, total)),
+                                "merge" => Some("Merging library".to_string()),
+                                _ => None,
+                            };
+                            emit_task_progress(
+                                &em_prog,
+                                "cloud_sync",
+                                &label_owned,
+                                detail.as_deref(),
+                                if total > 0 { Some(done) } else { None },
+                                if total > 0 { Some(total) } else { None },
+                                "running",
+                            );
+                        })
+                        .await
+                        {
+                            Ok(summary) => {
+                                emit_task_progress(&emitter, "cloud_sync", label, Some("Up to date"), Some(1), Some(1), "completed");
                                 emitter.emit("cloud-sync-completed", &summary);
                                 emitter.emit("library-updated", &serde_json::json!({}));
+                            }
+                            Err(e) => {
+                                emit_task_progress(&emitter, "cloud_sync", label, Some(&e), None, None, "error");
                             }
                         }
                     }
@@ -422,7 +498,9 @@ fn spawn_background_workers(db: Arc<Database>, emitter: DaemonEmitter) {
                             continue;
                         }
                         eprintln!("[BackgroundSync] Executing periodic background playtime sync ({}h interval)...", interval_hours);
+                        emit_task_progress(&emitter, "periodic_playtime_sync", "Syncing Playtime", Some("Updating recent activity"), None, None, "running");
                         let _ = crate::sync_all_libraries_core(None, &db, true).await;
+                        emit_task_progress(&emitter, "periodic_playtime_sync", "Playtime Synced", None, Some(1), Some(1), "completed");
                         emitter.emit("library-updated", &serde_json::json!({}));
                         last_periodic_sync = std::time::Instant::now();
                     }
@@ -514,7 +592,18 @@ pub async fn handle_rpc_call(
             let game_id = get_str_param(&params, &["gameId", "game_id"])
                 .ok_or_else(|| "Missing gameId".to_string())?;
             crate::install_game_core(db, &game_id)?;
+            let em = emitter.clone();
+            crate::spawn_post_install_watcher(db.clone(), game_id, move |g| {
+                em.emit("game-updated", g);
+            });
             Ok(serde_json::Value::Null)
+        }
+        "sync_local_install_status" => {
+            let em = emitter.clone();
+            let changed = crate::sync_local_install_status_core(db, move |g| {
+                em.emit("game-updated", g);
+            })?;
+            Ok(serde_json::json!(changed))
         }
         "clear_all_games" => {
             db.clear_all_games()?;
@@ -756,12 +845,27 @@ pub async fn handle_rpc_call(
         }
         "sync_all_metadata" => {
             let installed_only = params.get("installedOnly").or_else(|| params.get("installed_only")).and_then(|v| v.as_bool());
+            let total_games = db.get_all_games_summary().map(|g| g.len()).unwrap_or(0);
+            emit_task_progress(&emitter, "sync_metadata", "Syncing Metadata", Some("Fetching artwork & info"), Some(0), if total_games > 0 { Some(total_games) } else { None }, "running");
             let em = emitter.clone();
-            let count = crate::sync_all_metadata_core(db, installed_only, move |g| {
+            let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counter_cb = counter.clone();
+            let res = crate::sync_all_metadata_core(db, installed_only, move |g| {
                 em.emit("game-updated", g);
-            }).await?;
-            emitter.emit("library-updated", &serde_json::json!({}));
-            Ok(serde_json::json!(count))
+                let done = counter_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                emit_task_progress(&em, "sync_metadata", "Syncing Metadata", Some(&g.title), Some(done), if total_games > 0 { Some(total_games.max(done)) } else { None }, "running");
+            }).await;
+            match res {
+                Ok(count) => {
+                    emit_task_progress(&emitter, "sync_metadata", "Metadata Synced", Some(&format!("{} updated", count)), Some(1), Some(1), "completed");
+                    emitter.emit("library-updated", &serde_json::json!({}));
+                    Ok(serde_json::json!(count))
+                }
+                Err(e) => {
+                    emit_task_progress(&emitter, "sync_metadata", "Metadata Sync Failed", Some(&e), None, None, "error");
+                    Err(e)
+                }
+            }
         }
         "refresh_game_live_data" => {
             let game_id = get_str_param(&params, &["gameId", "game_id"])
@@ -773,11 +877,21 @@ pub async fn handle_rpc_call(
             Ok(serde_json::to_value(game).map_err(|e| e.to_string())?)
         }
         "sync_live_playtimes" => {
+            emit_task_progress(&emitter, "sync_playtimes", "Syncing Playtimes", None, None, None, "running");
             let em = emitter.clone();
-            let count = crate::sync_live_playtimes_core(db, move |g| {
+            let res = crate::sync_live_playtimes_core(db, move |g| {
                 em.emit("game-updated", g);
-            }).await?;
-            Ok(serde_json::json!(count))
+            }).await;
+            match res {
+                Ok(count) => {
+                    emit_task_progress(&emitter, "sync_playtimes", "Playtimes Synced", None, Some(1), Some(1), "completed");
+                    Ok(serde_json::json!(count))
+                }
+                Err(e) => {
+                    emit_task_progress(&emitter, "sync_playtimes", "Playtime Sync Failed", Some(&e), None, None, "error");
+                    Err(e)
+                }
+            }
         }
         "warmup_active_achievements" => {
             let em1 = emitter.clone();
@@ -793,9 +907,18 @@ pub async fn handle_rpc_call(
 
         // --- 3. Storefronts & Providers ---
         "scan_steam_library" => {
-            let res = crate::scan_steam_library_core(db).await?;
-            emitter.emit("library-updated", &serde_json::json!({}));
-            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+            emit_task_progress(&emitter, "scan_steam", "Scanning Steam", Some("Reading library & playtime"), None, None, "running");
+            match crate::scan_steam_library_core(db).await {
+                Ok(res) => {
+                    emit_task_progress(&emitter, "scan_steam", "Steam Scanned", None, Some(1), Some(1), "completed");
+                    emitter.emit("library-updated", &serde_json::json!({}));
+                    Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+                }
+                Err(e) => {
+                    emit_task_progress(&emitter, "scan_steam", "Steam Scan Failed", Some(&e), None, None, "error");
+                    Err(e)
+                }
+            }
         }
         "get_steam_integration" => {
             let integ = db.get_integration("steam")?;
@@ -830,9 +953,18 @@ pub async fn handle_rpc_call(
             Ok(serde_json::to_value(integ).map_err(|e| e.to_string())?)
         }
         "scan_epic_library" => {
-            let res = crate::scan_epic_library_core(db).await?;
-            emitter.emit("library-updated", &serde_json::json!({}));
-            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+            emit_task_progress(&emitter, "scan_epic", "Scanning Epic Games", None, None, None, "running");
+            match crate::scan_epic_library_core(db).await {
+                Ok(res) => {
+                    emit_task_progress(&emitter, "scan_epic", "Epic Scanned", None, Some(1), Some(1), "completed");
+                    emitter.emit("library-updated", &serde_json::json!({}));
+                    Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+                }
+                Err(e) => {
+                    emit_task_progress(&emitter, "scan_epic", "Epic Scan Failed", Some(&e), None, None, "error");
+                    Err(e)
+                }
+            }
         }
         "get_epic_integration" => {
             let integ = db.get_integration("epic")?;
@@ -935,17 +1067,38 @@ pub async fn handle_rpc_call(
         "scan_provider_library" => {
             let provider = get_str_param(&params, &["provider"])
                 .ok_or_else(|| "Missing provider".to_string())?;
-            let res = crate::scan_provider_library_core(&provider, None, db).await?;
-            emitter.emit("library-updated", &serde_json::json!({}));
-            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+            let task_id = format!("scan_{}", provider);
+            let title = format!("Scanning {}", provider.to_uppercase());
+            emit_task_progress(&emitter, &task_id, &title, None, None, None, "running");
+            match crate::scan_provider_library_core(&provider, None, db).await {
+                Ok(res) => {
+                    emit_task_progress(&emitter, &task_id, &format!("{} Scanned", provider.to_uppercase()), None, Some(1), Some(1), "completed");
+                    emitter.emit("library-updated", &serde_json::json!({}));
+                    Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+                }
+                Err(e) => {
+                    emit_task_progress(&emitter, &task_id, &format!("{} Scan Failed", provider.to_uppercase()), Some(&e), None, None, "error");
+                    Err(e)
+                }
+            }
         }
         "sync_all_libraries" => {
             let playtime_only = params.get("playtimeOnly").or_else(|| params.get("playtime_only"))
                 .and_then(|v| v.as_bool()).unwrap_or(false);
-            let summary = crate::sync_all_libraries_core(None, db, playtime_only).await?;
-            emitter.emit("library-sync-complete", &serde_json::json!({ "playtime_only": playtime_only }));
-            emitter.emit("library-updated", &serde_json::json!({}));
-            Ok(serde_json::to_value(summary).map_err(|e| e.to_string())?)
+            let title = if playtime_only { "Syncing Playtimes" } else { "Syncing Libraries" };
+            emit_task_progress(&emitter, "sync_all_libraries", title, Some("Checking connected accounts"), None, None, "running");
+            match crate::sync_all_libraries_core(None, db, playtime_only).await {
+                Ok(summary) => {
+                    emit_task_progress(&emitter, "sync_all_libraries", "Libraries Synced", None, Some(1), Some(1), "completed");
+                    emitter.emit("library-sync-complete", &serde_json::json!({ "playtime_only": playtime_only }));
+                    emitter.emit("library-updated", &serde_json::json!({}));
+                    Ok(serde_json::to_value(summary).map_err(|e| e.to_string())?)
+                }
+                Err(e) => {
+                    emit_task_progress(&emitter, "sync_all_libraries", "Library Sync Failed", Some(&e), None, None, "error");
+                    Err(e)
+                }
+            }
         }
         "get_connected_libraries" => {
             let providers = [
@@ -958,6 +1111,7 @@ pub async fn handle_rpc_call(
                 ("ubisoft", "Ubisoft Connect", "UPLAY"),
                 ("riot", "Riot Games", "RIOT"),
                 ("amazon", "Amazon Games", "AMZN"),
+                ("android", "Android", "ANDROID"),
             ];
             let sources_in_db: HashSet<String> = db.get_distinct_sources().unwrap_or_default().into_iter().collect();
             let mut items = Vec::new();
@@ -968,6 +1122,8 @@ pub async fn handle_rpc_call(
                     integ.is_authenticated || has_games || SteamScanner::find_steam_install_dir().is_some()
                 } else if p_id == "epic" {
                     integ.is_authenticated || has_games || EpicScanner::find_epic_data_dir().is_some()
+                } else if p_id == "android" {
+                    has_games || cfg!(target_os = "android")
                 } else {
                     integ.is_authenticated || (integ.import_installed && has_games)
                 };
@@ -1033,16 +1189,34 @@ pub async fn handle_rpc_call(
             Ok(serde_json::to_value(achs).map_err(|e| e.to_string())?)
         }
         "sync_all_achievements" => {
-            let profile = crate::sync_all_achievements_core(None, db).await?;
-            emitter.emit("library-updated", &serde_json::json!({}));
-            emitter.emit("hunter-profile-updated", &profile);
-            Ok(serde_json::to_value(profile).map_err(|e| e.to_string())?)
+            emit_task_progress(&emitter, "sync_achievements", "Syncing Achievements", Some("Fetching trophies across libraries"), None, None, "running");
+            match crate::sync_all_achievements_core(None, db).await {
+                Ok(profile) => {
+                    emit_task_progress(&emitter, "sync_achievements", "Achievements Synced", None, Some(1), Some(1), "completed");
+                    emitter.emit("library-updated", &serde_json::json!({}));
+                    emitter.emit("hunter-profile-updated", &profile);
+                    Ok(serde_json::to_value(profile).map_err(|e| e.to_string())?)
+                }
+                Err(e) => {
+                    emit_task_progress(&emitter, "sync_achievements", "Achievement Sync Failed", Some(&e), None, None, "error");
+                    Err(e)
+                }
+            }
         }
         "sync_retroachievements" => {
-            let profile = crate::sync_retroachievements_core_wrapper(None, db).await?;
-            emitter.emit("library-updated", &serde_json::json!({}));
-            emitter.emit("hunter-profile-updated", &profile);
-            Ok(serde_json::to_value(profile).map_err(|e| e.to_string())?)
+            emit_task_progress(&emitter, "sync_retroachievements", "Syncing RetroAchievements", None, None, None, "running");
+            match crate::sync_retroachievements_core_wrapper(None, db).await {
+                Ok(profile) => {
+                    emit_task_progress(&emitter, "sync_retroachievements", "RetroAchievements Synced", None, Some(1), Some(1), "completed");
+                    emitter.emit("library-updated", &serde_json::json!({}));
+                    emitter.emit("hunter-profile-updated", &profile);
+                    Ok(serde_json::to_value(profile).map_err(|e| e.to_string())?)
+                }
+                Err(e) => {
+                    emit_task_progress(&emitter, "sync_retroachievements", "RetroAchievements Failed", Some(&e), None, None, "error");
+                    Err(e)
+                }
+            }
         }
         "get_hunter_profile" => {
             let all = db.get_all_games_summary()?;
@@ -1272,29 +1446,81 @@ pub async fn handle_rpc_call(
         }
         "configure_cloud_sync" => {
             let enabled = params.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+            let provider = get_str_param(&params, &["provider"]);
             let folder_path = get_str_param(&params, &["folderPath", "folder_path"]);
-            let sync_settings = params.get("syncSettings").or_else(|| params.get("sync_settings")).and_then(|v| v.as_bool()).unwrap_or(true);
-            let sync_extensions = params.get("syncExtensions").or_else(|| params.get("sync_extensions")).and_then(|v| v.as_bool()).unwrap_or(true);
-            let sync_keys = params.get("syncKeys").or_else(|| params.get("sync_keys")).and_then(|v| v.as_bool()).unwrap_or(true);
+            let sync_settings = params.get("syncSettings").or_else(|| params.get("sync_settings")).and_then(|v| v.as_bool());
+            let sync_extensions = params.get("syncExtensions").or_else(|| params.get("sync_extensions")).and_then(|v| v.as_bool());
+            let sync_keys = params
+                .get("syncApiKeys")
+                .or_else(|| params.get("sync_api_keys"))
+                .or_else(|| params.get("syncKeys"))
+                .or_else(|| params.get("sync_keys"))
+                .and_then(|v| v.as_bool());
 
-            if let Some(ref path) = folder_path {
-                db.set_setting("cloud_sync_folder_path", path.trim())?;
+            if let Some(ref prov) = provider {
+                if prov == "folder" || prov == "gdrive" {
+                    db.set_setting("cloud_sync_provider", prov)?;
+                }
+            }
+            let active_provider = cloud_sync::gdrive::get_active_provider(db);
+            if active_provider == "folder" {
+                if let Some(ref path) = folder_path {
+                    db.set_setting("cloud_sync_folder_path", path.trim())?;
+                }
             }
             db.set_setting("cloud_sync_enabled", if enabled { "1" } else { "0" })?;
             let now_utc = chrono::Utc::now().to_rfc3339();
-            db.set_setting("cloud_sync_settings_enabled", if sync_settings { "1" } else { "0" })?;
-            if sync_settings {
-                let _ = db.set_setting("ui_updated_at", &now_utc);
+            if let Some(val) = sync_settings {
+                db.set_setting("cloud_sync_settings_enabled", if val { "1" } else { "0" })?;
+                if val {
+                    let _ = db.set_setting("ui_updated_at", &now_utc);
+                }
             }
-            db.set_setting("cloud_sync_extensions_enabled", if sync_extensions { "1" } else { "0" })?;
-            if sync_extensions {
-                let _ = db.set_setting("extensions_updated_at", &now_utc);
+            if let Some(val) = sync_extensions {
+                db.set_setting("cloud_sync_extensions_enabled", if val { "1" } else { "0" })?;
+                if val {
+                    let _ = db.set_setting("extensions_updated_at", &now_utc);
+                }
             }
-            db.set_setting("cloud_sync_keys_enabled", if sync_keys { "1" } else { "0" })?;
-            if sync_keys {
-                let _ = db.set_setting("keys_updated_at", &now_utc);
+            if let Some(val) = sync_keys {
+                db.set_setting("cloud_sync_api_keys_enabled", if val { "1" } else { "0" })?;
+                db.set_setting("cloud_sync_keys_enabled", if val { "1" } else { "0" })?;
+                if val {
+                    let _ = db.set_setting("keys_updated_at", &now_utc);
+                }
             }
 
+            let status = cloud_sync::get_cloud_sync_status(db)?;
+            Ok(serde_json::to_value(status).map_err(|e| e.to_string())?)
+        }
+        "gdrive_sign_in_desktop" => {
+            #[cfg(not(target_os = "android"))]
+            {
+                let email = cloud_sync::gdrive::start_desktop_oauth(db, open_uri).await?;
+                let status = cloud_sync::get_cloud_sync_status(db)?;
+                emitter.emit("gdrive-auth-completed", &serde_json::json!({ "email": email }));
+                Ok(serde_json::to_value(status).map_err(|e| e.to_string())?)
+            }
+            #[cfg(target_os = "android")]
+            {
+                Err("Use gdrive_prepare_android_oauth on Android".to_string())
+            }
+        }
+        "gdrive_prepare_android_oauth" => {
+            let start = cloud_sync::gdrive::prepare_android_oauth();
+            Ok(serde_json::to_value(start).map_err(|e| e.to_string())?)
+        }
+        "gdrive_complete_android_oauth" => {
+            let code = get_str_param(&params, &["code"])
+                .ok_or_else(|| "Missing OAuth authorization code".to_string())?;
+            let state = get_str_param(&params, &["state"]);
+            let email = cloud_sync::gdrive::complete_android_oauth(db, &code, state.as_deref()).await?;
+            let status = cloud_sync::get_cloud_sync_status(db)?;
+            emitter.emit("gdrive-auth-completed", &serde_json::json!({ "email": email }));
+            Ok(serde_json::to_value(status).map_err(|e| e.to_string())?)
+        }
+        "gdrive_disconnect" => {
+            cloud_sync::gdrive::disconnect_gdrive(db)?;
             let status = cloud_sync::get_cloud_sync_status(db)?;
             Ok(serde_json::to_value(status).map_err(|e| e.to_string())?)
         }
@@ -1315,20 +1541,61 @@ pub async fn handle_rpc_call(
             Ok(serde_json::to_value(peers).map_err(|e| e.to_string())?)
         }
         "trigger_cloud_sync" => {
-            let status = cloud_sync::get_cloud_sync_status(db)?;
-            if !status.enabled || !status.is_folder_valid {
-                return Err("Cloud sync is not enabled or folder is invalid".to_string());
+            let label = match cloud_sync::get_cloud_sync_status(db) {
+                Ok(s) if s.provider == "gdrive" => "Google Drive Sync",
+                _ => "Cloud Sync",
+            };
+            emit_task_progress(&emitter, "cloud_sync", label, Some("Connecting..."), None, None, "running");
+            let em_prog = emitter.clone();
+            let label_owned = label.to_string();
+            let res = cloud_sync::sync_active_cloud_with_progress(db, move |phase, done, total| {
+                em_prog.emit(
+                    "gdrive-sync-progress",
+                    &serde_json::json!({ "phase": phase, "done": done, "total": total }),
+                );
+                let detail = match phase {
+                    "pull" => Some(format!("Downloading {}/{}", done, total)),
+                    "push" => Some(format!("Uploading {}/{}", done, total)),
+                    "merge" => Some("Merging library".to_string()),
+                    _ => None,
+                };
+                emit_task_progress(
+                    &em_prog,
+                    "cloud_sync",
+                    &label_owned,
+                    detail.as_deref(),
+                    if total > 0 { Some(done) } else { None },
+                    if total > 0 { Some(total) } else { None },
+                    "running",
+                );
+            })
+            .await;
+            match res {
+                Ok(summary) => {
+                    emit_task_progress(&emitter, "cloud_sync", label, Some("Up to date"), Some(1), Some(1), "completed");
+                    emitter.emit("cloud-sync-completed", &summary);
+                    emitter.emit("library-updated", &serde_json::json!({}));
+                    Ok(serde_json::to_value(summary).map_err(|e| e.to_string())?)
+                }
+                Err(e) => {
+                    emit_task_progress(&emitter, "cloud_sync", label, Some(&e), None, None, "error");
+                    Err(e)
+                }
             }
-            let folder = status.folder_path.ok_or_else(|| "No sync folder configured".to_string())?;
-            let summary = cloud_sync::sync_cloud_directory(db, &PathBuf::from(folder))?;
-            emitter.emit("cloud-sync-completed", &summary);
-            emitter.emit("library-updated", &serde_json::json!({}));
-            Ok(serde_json::to_value(summary).map_err(|e| e.to_string())?)
         }
         "create_database_backup" => {
             let note = get_str_param(&params, &["note"]);
-            let info = db.create_backup(note, false)?;
-            Ok(serde_json::to_value(info).map_err(|e| e.to_string())?)
+            emit_task_progress(&emitter, "db_backup", "Database Backup", Some("Saving snapshot"), None, None, "running");
+            match db.create_backup(note, false) {
+                Ok(info) => {
+                    emit_task_progress(&emitter, "db_backup", "Backup Saved", None, Some(1), Some(1), "completed");
+                    Ok(serde_json::to_value(info).map_err(|e| e.to_string())?)
+                }
+                Err(e) => {
+                    emit_task_progress(&emitter, "db_backup", "Backup Failed", Some(&e), None, None, "error");
+                    Err(e)
+                }
+            }
         }
         "list_database_backups" => {
             let list = db.list_backups()?;
@@ -1337,9 +1604,18 @@ pub async fn handle_rpc_call(
         "restore_database_backup" => {
             let filename = get_str_param(&params, &["filename"])
                 .ok_or_else(|| "Missing filename".to_string())?;
-            db.restore_backup(&filename)?;
-            emitter.emit("library-updated", &serde_json::json!({}));
-            Ok(serde_json::Value::Null)
+            emit_task_progress(&emitter, "db_restore", "Restoring Backup", Some(&filename), None, None, "running");
+            match db.restore_backup(&filename) {
+                Ok(_) => {
+                    emit_task_progress(&emitter, "db_restore", "Backup Restored", None, Some(1), Some(1), "completed");
+                    emitter.emit("library-updated", &serde_json::json!({}));
+                    Ok(serde_json::Value::Null)
+                }
+                Err(e) => {
+                    emit_task_progress(&emitter, "db_restore", "Restore Failed", Some(&e), None, None, "error");
+                    Err(e)
+                }
+            }
         }
         "delete_database_backup" => {
             let filename = get_str_param(&params, &["filename"])
@@ -1361,30 +1637,61 @@ pub async fn handle_rpc_call(
             let options: crate::scanner::playnite::PlayniteImportOptions = serde_json::from_value(
                 params.get("options").cloned().unwrap_or(params.clone())
             ).map_err(|e| format!("Invalid playnite options: {}", e))?;
+            emit_task_progress(&emitter, "playnite_import", "Importing Playnite Backup", None, None, None, "running");
             let em = emitter.clone();
-            let summary = crate::import_playnite_backup_core(&options, db, None, move |g| {
+            let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count_cb = count.clone();
+            match crate::import_playnite_backup_core(&options, db, None, move |g| {
                 em.emit("game-updated", g);
-            })?;
-            emitter.emit("library-updated", &serde_json::json!({}));
-            cloud_sync::spawn_background_export(db.clone());
-            Ok(serde_json::to_value(summary).map_err(|e| e.to_string())?)
+                let n = count_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                emit_task_progress(&em, "playnite_import", "Importing Playnite Backup", Some(&format!("{} games · {}", n, g.title)), None, None, "running");
+            }) {
+                Ok(summary) => {
+                    emit_task_progress(&emitter, "playnite_import", "Playnite Import Complete", None, Some(1), Some(1), "completed");
+                    emitter.emit("library-updated", &serde_json::json!({}));
+                    cloud_sync::spawn_background_export(db.clone());
+                    Ok(serde_json::to_value(summary).map_err(|e| e.to_string())?)
+                }
+                Err(e) => {
+                    emit_task_progress(&emitter, "playnite_import", "Playnite Import Failed", Some(&e), None, None, "error");
+                    Err(e)
+                }
+            }
         }
         "export_portable_backup" => {
             let target_path = get_str_param(&params, &["targetPath", "target_path", "path"])
                 .ok_or_else(|| "Missing target_path".to_string())?;
-            let path = crate::export_portable_backup_core(db, &target_path).await?;
-            Ok(serde_json::json!(path))
+            emit_task_progress(&emitter, "portable_export", "Exporting Backup Bundle", None, None, None, "running");
+            match crate::export_portable_backup_core(db, &target_path).await {
+                Ok(path) => {
+                    emit_task_progress(&emitter, "portable_export", "Bundle Exported", None, Some(1), Some(1), "completed");
+                    Ok(serde_json::json!(path))
+                }
+                Err(e) => {
+                    emit_task_progress(&emitter, "portable_export", "Bundle Export Failed", Some(&e), None, None, "error");
+                    Err(e)
+                }
+            }
         }
         "import_portable_backup" => {
             let file_path = get_str_param(&params, &["filePath", "file_path", "path"])
                 .ok_or_else(|| "Missing file_path".to_string())?;
+            emit_task_progress(&emitter, "portable_import", "Importing Backup Bundle", None, None, None, "running");
             let em = emitter.clone();
-            let summary = crate::import_portable_backup_core(db, &file_path, move |g| {
+            match crate::import_portable_backup_core(db, &file_path, move |g| {
                 em.emit("game-updated", g);
-            }).await?;
-            emitter.emit("library-updated", &serde_json::json!({}));
-            cloud_sync::spawn_background_export(db.clone());
-            Ok(serde_json::to_value(summary).map_err(|e| e.to_string())?)
+            }).await {
+                Ok(summary) => {
+                    emit_task_progress(&emitter, "portable_import", "Bundle Imported", None, Some(1), Some(1), "completed");
+                    emitter.emit("library-updated", &serde_json::json!({}));
+                    cloud_sync::spawn_background_export(db.clone());
+                    Ok(serde_json::to_value(summary).map_err(|e| e.to_string())?)
+                }
+                Err(e) => {
+                    emit_task_progress(&emitter, "portable_import", "Bundle Import Failed", Some(&e), None, None, "error");
+                    Err(e)
+                }
+            }
         }
 
         // --- 7. Emulation ---
@@ -1450,13 +1757,28 @@ pub async fn handle_rpc_call(
         "scan_and_import_console_roms" => {
             let console_id = get_str_param(&params, &["consoleId", "console_id"])
                 .ok_or_else(|| "Missing consoleId".to_string())?;
+            let task_id = format!("scan_roms_{}", console_id);
+            emit_task_progress(&emitter, &task_id, "Scanning ROMs", Some(&console_id), None, None, "running");
             let em = emitter.clone();
-            let count = crate::scan_and_import_console_roms_core(db, &console_id, move |g| {
+            let tid_cb = task_id.clone();
+            let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counter_cb = counter.clone();
+            match crate::scan_and_import_console_roms_core(db, &console_id, move |g| {
                 em.emit("game-updated", g);
-            }).await?;
-            emitter.emit("library-updated", &serde_json::json!({}));
-            cloud_sync::spawn_background_export(db.clone());
-            Ok(serde_json::json!(count))
+                let n = counter_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                emit_task_progress(&em, &tid_cb, "Scanning ROMs", Some(&format!("{} · {}", n, g.title)), None, None, "running");
+            }).await {
+                Ok(count) => {
+                    emit_task_progress(&emitter, &task_id, "ROM Scan Complete", Some(&format!("{} imported", count)), Some(1), Some(1), "completed");
+                    emitter.emit("library-updated", &serde_json::json!({}));
+                    cloud_sync::spawn_background_export(db.clone());
+                    Ok(serde_json::json!(count))
+                }
+                Err(e) => {
+                    emit_task_progress(&emitter, &task_id, "ROM Scan Failed", Some(&e), None, None, "error");
+                    Err(e)
+                }
+            }
         }
 
         // --- 8. App Configuration & System ---
@@ -1494,87 +1816,108 @@ pub async fn handle_rpc_call(
             Ok(serde_json::Value::Null)
         }
         "select_file" => {
-            let filter = get_str_param(&params, &["filter"]);
-            let mut dialog = rfd::AsyncFileDialog::new().set_title("Select File");
-            if let Some(ref f) = filter {
-                if (f.contains(".so") || f.contains(".dll")) && !f.contains(".exe") {
-                    #[cfg(target_os = "windows")]
-                    {
-                        dialog = dialog
-                            .add_filter("Libretro Cores (*.dll)", &["dll"])
-                            .add_filter("All Files (*.*)", &["*"]);
+            #[cfg(not(target_os = "android"))]
+            {
+                let filter = get_str_param(&params, &["filter"]);
+                let mut dialog = rfd::AsyncFileDialog::new().set_title("Select File");
+                if let Some(ref f) = filter {
+                    if (f.contains(".so") || f.contains(".dll")) && !f.contains(".exe") {
+                        #[cfg(target_os = "windows")]
+                        {
+                            dialog = dialog
+                                .add_filter("Libretro Cores (*.dll)", &["dll"])
+                                .add_filter("All Files (*.*)", &["*"]);
+                        }
+                        #[cfg(target_os = "linux")]
+                        {
+                            dialog = dialog
+                                .add_filter("Libretro Cores (*.so)", &["so"])
+                                .add_filter("All Files (*)", &["*"]);
+                        }
+                        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+                        {
+                            dialog = dialog.add_filter("All Files (*)", &["*"]);
+                        }
+                    } else if f.contains(".exe") || f.contains(".AppImage") {
+                        #[cfg(target_os = "windows")]
+                        {
+                            dialog = dialog.add_filter("Executable (*.exe)", &["exe"]);
+                        }
+                        #[cfg(target_os = "linux")]
+                        {
+                            dialog = dialog
+                                .add_filter("All Files & Linux Executables (*)", &["*"])
+                                .add_filter("Packages & Scripts (*.AppImage, *.sh, *.desktop, *.bin)", &["AppImage", "appimage", "sh", "desktop", "bin", "run", "x86_64", "exe"]);
+                        }
+                        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+                        {
+                            dialog = dialog.add_filter("All Files (*)", &["*"]);
+                        }
+                    } else if f.contains(".zip") {
+                        dialog = dialog.add_filter("ZIP Archive (*.zip)", &["zip"]);
                     }
-                    #[cfg(target_os = "linux")]
-                    {
-                        dialog = dialog
-                            .add_filter("Libretro Cores (*.so)", &["so"])
-                            .add_filter("All Files (*)", &["*"]);
-                    }
-                    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-                    {
-                        dialog = dialog.add_filter("All Files (*)", &["*"]);
-                    }
-                } else if f.contains(".exe") || f.contains(".AppImage") {
-                    #[cfg(target_os = "windows")]
-                    {
-                        dialog = dialog.add_filter("Executable (*.exe)", &["exe"]);
-                    }
-                    #[cfg(target_os = "linux")]
-                    {
-                        dialog = dialog
-                            .add_filter("All Files & Linux Executables (*)", &["*"])
-                            .add_filter("Packages & Scripts (*.AppImage, *.sh, *.desktop, *.bin)", &["AppImage", "appimage", "sh", "desktop", "bin", "run", "x86_64", "exe"]);
-                    }
-                    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-                    {
-                        dialog = dialog.add_filter("All Files (*)", &["*"]);
-                    }
-                } else if f.contains(".zip") {
-                    dialog = dialog.add_filter("ZIP Archive (*.zip)", &["zip"]);
                 }
+                let handle = dialog.pick_file().await;
+                let path_opt = handle.map(|h| h.path().to_string_lossy().to_string());
+                Ok(serde_json::to_value(path_opt).map_err(|e| e.to_string())?)
             }
-            let handle = dialog.pick_file().await;
-            let path_opt = handle.map(|h| h.path().to_string_lossy().to_string());
-            Ok(serde_json::to_value(path_opt).map_err(|e| e.to_string())?)
+            #[cfg(target_os = "android")]
+            {
+                Ok(serde_json::Value::Null)
+            }
         }
         "select_directory" => {
-            let handle = rfd::AsyncFileDialog::new()
-                .set_title("Select Folder")
-                .pick_folder()
-                .await;
-            let path_opt = handle.map(|h| h.path().to_string_lossy().to_string());
-            Ok(serde_json::to_value(path_opt).map_err(|e| e.to_string())?)
+            #[cfg(not(target_os = "android"))]
+            {
+                let handle = rfd::AsyncFileDialog::new()
+                    .set_title("Select Folder")
+                    .pick_folder()
+                    .await;
+                let path_opt = handle.map(|h| h.path().to_string_lossy().to_string());
+                Ok(serde_json::to_value(path_opt).map_err(|e| e.to_string())?)
+            }
+            #[cfg(target_os = "android")]
+            {
+                Ok(serde_json::Value::Null)
+            }
         }
         "select_multiple_files" => {
-            let filter = get_str_param(&params, &["filter"]);
-            let mut dialog = rfd::AsyncFileDialog::new().set_title("Select Files");
-            if let Some(ref f) = filter {
-                if f.contains(".exe") || f.contains(".AppImage") {
-                    #[cfg(target_os = "windows")]
-                    {
-                        dialog = dialog.add_filter("Executable (*.exe)", &["exe"]);
+            #[cfg(not(target_os = "android"))]
+            {
+                let filter = get_str_param(&params, &["filter"]);
+                let mut dialog = rfd::AsyncFileDialog::new().set_title("Select Files");
+                if let Some(ref f) = filter {
+                    if f.contains(".exe") || f.contains(".AppImage") {
+                        #[cfg(target_os = "windows")]
+                        {
+                            dialog = dialog.add_filter("Executable (*.exe)", &["exe"]);
+                        }
+                        #[cfg(target_os = "linux")]
+                        {
+                            dialog = dialog
+                                .add_filter("All Files & Linux Executables (*)", &["*"])
+                                .add_filter("Packages & Scripts (*.AppImage, *.sh, *.desktop, *.bin)", &["AppImage", "appimage", "sh", "desktop", "bin", "run", "x86_64", "exe"]);
+                        }
+                        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+                        {
+                            dialog = dialog.add_filter("All Files (*)", &["*"]);
+                        }
+                    } else if f.contains(".zip") {
+                        dialog = dialog.add_filter("ZIP Archive (*.zip)", &["zip"]);
                     }
-                    #[cfg(target_os = "linux")]
-                    {
-                        dialog = dialog
-                            .add_filter("All Files & Linux Executables (*)", &["*"])
-                            .add_filter("Packages & Scripts (*.AppImage, *.sh, *.desktop, *.bin)", &["AppImage", "appimage", "sh", "desktop", "bin", "run", "x86_64", "exe"]);
-                    }
-                    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-                    {
-                        dialog = dialog.add_filter("All Files (*)", &["*"]);
-                    }
-                } else if f.contains(".zip") {
-                    dialog = dialog.add_filter("ZIP Archive (*.zip)", &["zip"]);
                 }
+                let handles = dialog.pick_files().await;
+                let paths: Vec<String> = handles
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|h| h.path().to_string_lossy().to_string())
+                    .collect();
+                Ok(serde_json::to_value(paths).map_err(|e| e.to_string())?)
             }
-            let handles = dialog.pick_files().await;
-            let paths: Vec<String> = handles
-                .unwrap_or_default()
-                .into_iter()
-                .map(|h| h.path().to_string_lossy().to_string())
-                .collect();
-            Ok(serde_json::to_value(paths).map_err(|e| e.to_string())?)
+            #[cfg(target_os = "android")]
+            {
+                Ok(serde_json::json!([]))
+            }
         }
         "get_filesystem_roots" => {
             let roots = crate::gamepad::get_filesystem_roots_core()?;
@@ -1596,11 +1939,20 @@ pub async fn handle_rpc_call(
             Ok(serde_json::to_value(snap).map_err(|e| e.to_string())?)
         }
         "optimize_animated_artwork" => {
+            emit_task_progress(&emitter, "optimize_artwork", "Optimizing Artwork", None, None, None, "running");
             let em = emitter.clone();
-            let count = crate::optimize_animated_artwork_core(db, move |g| {
+            match crate::optimize_animated_artwork_core(db, move |g| {
                 em.emit("game-updated", g);
-            })?;
-            Ok(serde_json::json!(count))
+            }) {
+                Ok(count) => {
+                    emit_task_progress(&emitter, "optimize_artwork", "Artwork Optimized", Some(&format!("{} processed", count)), Some(1), Some(1), "completed");
+                    Ok(serde_json::json!(count))
+                }
+                Err(e) => {
+                    emit_task_progress(&emitter, "optimize_artwork", "Optimization Failed", Some(&e), None, None, "error");
+                    Err(e)
+                }
+            }
         }
         "check_for_app_updates" => {
             let res = crate::check_for_app_updates_core().await?;
@@ -1611,11 +1963,24 @@ pub async fn handle_rpc_call(
                 .ok_or_else(|| "Missing downloadUrl".to_string())?;
             let target_version = get_str_param(&params, &["targetVersion", "target_version"])
                 .unwrap_or_else(|| "latest".to_string());
+            emit_task_progress(&emitter, "app_update", "Downloading Update", Some(&target_version), Some(0), Some(100), "running");
             let em = emitter.clone();
-            let path = crate::download_app_update_core(&download_url, &target_version, move |p| {
+            let ver_cb = target_version.clone();
+            match crate::download_app_update_core(&download_url, &target_version, move |p| {
                 em.emit("app-update-progress", &p);
-            }).await?;
-            Ok(serde_json::json!(path))
+                let pct = p.percentage.min(100) as usize;
+                let detail = format!("{} ({}%)", ver_cb, pct);
+                emit_task_progress(&em, "app_update", "Downloading Update", Some(&detail), Some(pct), Some(100), "running");
+            }).await {
+                Ok(path) => {
+                    emit_task_progress(&emitter, "app_update", "Update Ready", None, Some(100), Some(100), "completed");
+                    Ok(serde_json::json!(path))
+                }
+                Err(e) => {
+                    emit_task_progress(&emitter, "app_update", "Update Failed", Some(&e), None, None, "error");
+                    Err(e)
+                }
+            }
         }
         "apply_update_and_restart" => {
             let installer_path = get_str_param(&params, &["installerPath", "installer_path"])
@@ -1678,20 +2043,40 @@ pub async fn handle_rpc_call(
                 .or_else(|| params.get("allow_oversized"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let res = crate::saves::force_push_cloud_save(db, &game_id, note, allow_oversized).await?;
-            if !res.skipped {
-                emitter.emit("save-backup-completed", &serde_json::json!({ "game_id": game_id }));
+            let game_name = db.get_game_by_id(&game_id).ok().flatten().map(|g| g.title);
+            emit_task_progress(&emitter, "cloud_save_push", "Uploading Cloud Save", game_name.as_deref(), None, None, "running");
+            match crate::saves::force_push_cloud_save(db, &game_id, note, allow_oversized).await {
+                Ok(res) => {
+                    emit_task_progress(&emitter, "cloud_save_push", "Cloud Save Uploaded", game_name.as_deref(), Some(1), Some(1), "completed");
+                    if !res.skipped {
+                        emitter.emit("save-backup-completed", &serde_json::json!({ "game_id": game_id }));
+                    }
+                    Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+                }
+                Err(e) => {
+                    emit_task_progress(&emitter, "cloud_save_push", "Cloud Save Failed", Some(&e), None, None, "error");
+                    Err(e)
+                }
             }
-            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "restore_cloud_save_snapshot" => {
             let game_id = get_str_param(&params, &["gameId", "game_id"])
                 .ok_or_else(|| "Missing gameId".to_string())?;
             let snapshot_id = get_str_param(&params, &["snapshotId", "snapshot_id"])
                 .ok_or_else(|| "Missing snapshotId".to_string())?;
-            let res = crate::saves::restore_cloud_save_snapshot(db, &game_id, &snapshot_id).await?;
-            emitter.emit("save-backup-completed", &serde_json::json!({ "game_id": game_id }));
-            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+            let game_name = db.get_game_by_id(&game_id).ok().flatten().map(|g| g.title);
+            emit_task_progress(&emitter, "cloud_save_restore", "Restoring Cloud Save", game_name.as_deref(), None, None, "running");
+            match crate::saves::restore_cloud_save_snapshot(db, &game_id, &snapshot_id).await {
+                Ok(res) => {
+                    emit_task_progress(&emitter, "cloud_save_restore", "Cloud Save Restored", game_name.as_deref(), Some(1), Some(1), "completed");
+                    emitter.emit("save-backup-completed", &serde_json::json!({ "game_id": game_id }));
+                    Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+                }
+                Err(e) => {
+                    emit_task_progress(&emitter, "cloud_save_restore", "Save Restore Failed", Some(&e), None, None, "error");
+                    Err(e)
+                }
+            }
         }
         "delete_cloud_save_snapshot" => {
             let game_id = get_str_param(&params, &["gameId", "game_id"])
@@ -1720,12 +2105,379 @@ pub async fn handle_rpc_call(
             let res = crate::saves::get_cloud_saves_overview(db)?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "get_platform_capabilities" => {
+            let is_android = cfg!(target_os = "android");
+            Ok(serde_json::json!({
+                "platform": std::env::consts::OS,
+                "is_android": is_android,
+                "supports_desktop_scanners": !is_android,
+                "supports_wine": cfg!(target_os = "linux"),
+                "supports_window_controls": !is_android,
+                "supports_autostart": !is_android,
+                "device_name": crate::paths::device_host_name(),
+                "os_version": crate::paths::device_os_version(),
+            }))
+        }
+        "record_android_playtime_session" => {
+            let game_id = get_str_param(&params, &["gameId", "game_id"])
+                .ok_or_else(|| "Missing gameId".to_string())?;
+            let elapsed_seconds = params
+                .get("elapsedSeconds")
+                .or_else(|| params.get("elapsed_seconds"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let last_played = get_str_param(&params, &["lastPlayed", "last_played"])
+                .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
+
+            let launch_only = params
+                .get("launchOnly")
+                .or_else(|| params.get("launch_only"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+            db.update_playtime(&game_id, elapsed_seconds, &last_played)?;
+            if let Ok(Some(updated)) = db.get_game_by_id(&game_id) {
+                emitter.emit("game-updated", &updated);
+            }
+            if launch_only {
+                return Ok(serde_json::json!({ "ok": true, "last_played": last_played }));
+            }
+            emitter.emit(
+                "game-stopped",
+                &serde_json::json!({
+                    "id": game_id,
+                    "elapsed_seconds": elapsed_seconds,
+                    "last_played": last_played
+                }),
+            );
+
+            // Auto-push cloud saves on game exit + trigger background Google Drive sync
+            let db_bg = db.clone();
+            let em_bg = emitter.clone();
+            let gid_bg = game_id.clone();
+            std::thread::spawn(move || {
+                let sink = crate::launcher::LauncherEventSink::Daemon(em_bg);
+                crate::saves::cloud::push_cloud_save_on_exit(&db_bg, &gid_bg, Some(&sink));
+                let sync_on_exit = db_bg
+                    .get_app_config()
+                    .ok()
+                    .and_then(|c| c.cloud_sync_on_game_exit)
+                    .unwrap_or(true);
+                if sync_on_exit {
+                    cloud_sync::spawn_background_export(db_bg);
+                }
+            });
+
+            Ok(serde_json::json!({
+                "game_id": game_id,
+                "elapsed_seconds": elapsed_seconds,
+                "last_played": last_played
+            }))
+        }
+        "import_android_apps" => {
+            #[derive(Deserialize)]
+            struct AndroidAppImportInput {
+                #[serde(alias = "packageName")]
+                package_name: String,
+                label: String,
+                #[serde(default, alias = "iconPath")]
+                icon_path: Option<String>,
+            }
+            let apps: Vec<AndroidAppImportInput> = serde_json::from_value(
+                params.get("apps").cloned().unwrap_or(serde_json::json!([]))
+            ).map_err(|e| format!("Invalid apps payload: {}", e))?;
+
+            emit_task_progress(
+                &emitter,
+                "import_android_apps",
+                "Importing Android Games",
+                Some(&format!("0/{}", apps.len())),
+                Some(0),
+                Some(apps.len()),
+                "running",
+            );
+
+            let total = apps.len();
+            let mut imported = Vec::new();
+            for (idx, app) in apps.into_iter().enumerate() {
+                let pkg = app.package_name.trim().to_string();
+                if pkg.is_empty() {
+                    continue;
+                }
+                let gid = format!("android_{}", pkg);
+                let exe = format!("android://{}", pkg);
+                let existing = db.get_game_by_id(&gid).ok().flatten();
+                let game = if let Some(mut ex) = existing {
+                    ex.is_installed = true;
+                    ex.executable_path = Some(exe);
+                    if ex.icon_image.is_none() {
+                        ex.icon_image = app.icon_path.clone();
+                    }
+                    ex
+                } else {
+                    Game {
+                        id: gid,
+                        title: app.label.trim().to_string(),
+                        source: "Android".to_string(),
+                        source_id: Some(pkg),
+                        platforms: vec!["Android".to_string()],
+                        executable_path: Some(exe),
+                        icon_image: app.icon_path.clone(),
+                        is_installed: true,
+                        date_added: Some(chrono::Utc::now().to_rfc3339()),
+                        updated_at: Some(chrono::Utc::now().to_rfc3339()),
+                        ..Default::default()
+                    }
+                };
+                if db.upsert_game(&game).is_ok() {
+                    emitter.emit("game-updated", &game);
+                    imported.push(game);
+                }
+                emit_task_progress(
+                    &emitter,
+                    "import_android_apps",
+                    "Importing Android Games",
+                    Some(&format!("{}/{}", idx + 1, total)),
+                    Some(idx + 1),
+                    Some(total),
+                    "running",
+                );
+            }
+
+            emit_task_progress(
+                &emitter,
+                "import_android_apps",
+                "Android Games Imported",
+                Some(&format!("{} added", imported.len())),
+                Some(1),
+                Some(1),
+                "completed",
+            );
+            emitter.emit("library-updated", &serde_json::json!({}));
+            cloud_sync::spawn_background_export(db.clone());
+            Ok(serde_json::to_value(imported).map_err(|e| e.to_string())?)
+        }
+        "set_android_storage_roots" => {
+            let roots: Vec<String> = params
+                .get("roots")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            SteamScanner::set_android_storage_roots(roots);
+
+            // Hydrate saved custom Android Steam dirs from SQLite
+            let custom_dirs: Vec<String> = db
+                .get_setting("android_steam_custom_dirs")
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            SteamScanner::set_android_custom_steam_dirs(custom_dirs);
+
+            // Reconcile local Steam install status (e.g. DroidDeck / BanaNative steamapps manifests)
+            let em_clone = emitter.clone();
+            let mut changed = crate::sync_local_install_status_core(db, move |g| {
+                em_clone.emit("game-updated", g);
+            })
+            .unwrap_or(0);
+
+            // Also import any locally installed DroidDeck/runner Steam, GOG, Epic, or Amazon game not yet in DB
+            let mut local_runner_games = SteamScanner::scan_installed_games().unwrap_or_default();
+            local_runner_games.extend(SteamScanner::scan_android_runner_store_games());
+            if !local_runner_games.is_empty() {
+                let existing_games = db.get_all_games().unwrap_or_default();
+                for g in local_runner_games {
+                    let g_src_lower = g.source.to_lowercase();
+                    let g_sid_lower = g.source_id.as_deref().unwrap_or("").to_lowercase();
+                    let g_title_lower = g.title.trim().to_lowercase();
+
+                    let matched_existing = existing_games.iter().find(|ex| {
+                        ex.id == g.id
+                            || (ex.source.to_lowercase() == g_src_lower
+                                && ((!g_sid_lower.is_empty()
+                                    && ex.source_id.as_deref().unwrap_or("").to_lowercase() == g_sid_lower)
+                                    || ex.title.trim().to_lowercase() == g_title_lower))
+                    });
+
+                    if let Some(ex) = matched_existing {
+                        let needs_launch_uri = g
+                            .launch_arguments
+                            .as_deref()
+                            .map(|la| la.starts_with("droiddeck://"))
+                            .unwrap_or(false)
+                            && ex.launch_arguments.as_deref() != g.launch_arguments.as_deref();
+
+                        if !ex.is_installed || needs_launch_uri {
+                            let mut updated = ex.clone();
+                            updated.is_installed = true;
+                            if updated.install_directory.is_none() {
+                                updated.install_directory = g.install_directory.clone();
+                            }
+                            if updated.executable_path.is_none() {
+                                updated.executable_path = g.executable_path.clone();
+                            }
+                            if updated.source_id.is_none() && g.source_id.is_some() {
+                                updated.source_id = g.source_id.clone();
+                            }
+                            if needs_launch_uri {
+                                updated.launch_arguments = g.launch_arguments.clone();
+                            }
+                            if db.upsert_game(&updated).is_ok() {
+                                emitter.emit("game-updated", &updated);
+                                changed += 1;
+                            }
+                        }
+                    } else if db.upsert_game(&g).is_ok() {
+                        emitter.emit("game-updated", &g);
+                        changed += 1;
+                    }
+                }
+            }
+
+            if changed > 0 {
+                emitter.emit("library-updated", &serde_json::json!({}));
+            }
+
+            let detected_dirs: Vec<String> = SteamScanner::find_android_steam_dirs()
+                .into_iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect();
+            Ok(serde_json::json!({
+                "detectedDirs": detected_dirs,
+                "changed": changed
+            }))
+        }
+        "get_android_steam_info" => {
+            let custom_dirs: Vec<String> = db
+                .get_setting("android_steam_custom_dirs")
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            SteamScanner::set_android_custom_steam_dirs(custom_dirs.clone());
+
+            let dirs = SteamScanner::find_android_steam_dirs();
+            let store_games = SteamScanner::scan_android_runner_store_games();
+            let mut detected = Vec::new();
+            let mut total_installed = 0usize;
+            for dir in dirs {
+                let steam_count = SteamScanner::count_installed_manifests_in_dir(&dir);
+                let path_str = dir.to_string_lossy().to_string();
+                let extra_store_count = store_games
+                    .iter()
+                    .filter(|g| {
+                        g.install_directory
+                            .as_deref()
+                            .map(|d| d.starts_with(&path_str))
+                            .unwrap_or(false)
+                    })
+                    .count();
+                let count = steam_count + extra_store_count;
+                total_installed += count;
+                let runner = if path_str.contains("com.droiddeck.launcher") {
+                    "DroidDeck"
+                } else if path_str.contains("bananative") {
+                    "BanaNative"
+                } else if path_str.contains("gamenative") {
+                    "GameNative"
+                } else if path_str.contains("xj.landscape") {
+                    "GameHub"
+                } else {
+                    "Custom Steam Folder"
+                };
+                detected.push(serde_json::json!({
+                    "path": path_str,
+                    "runner": runner,
+                    "manifestCount": count
+                }));
+            }
+
+            Ok(serde_json::json!({
+                "detectedDirs": detected,
+                "customDirs": custom_dirs,
+                "totalInstalled": total_installed
+            }))
+        }
+        "add_android_steam_folder" => {
+            let folder = get_str_param(&params, &["path", "folder"])
+                .ok_or_else(|| "Missing Steam folder path".to_string())?;
+            let clean = folder.trim().trim_end_matches('/').to_string();
+            if clean.is_empty() {
+                return Err("Folder path is empty".to_string());
+            }
+            let mut custom_dirs: Vec<String> = db
+                .get_setting("android_steam_custom_dirs")
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            if !custom_dirs.contains(&clean) {
+                custom_dirs.push(clean);
+                if let Ok(json) = serde_json::to_string(&custom_dirs) {
+                    let _ = db.set_setting("android_steam_custom_dirs", &json);
+                }
+            }
+            SteamScanner::set_android_custom_steam_dirs(custom_dirs);
+            let res = crate::scan_steam_library_core(db).await;
+            let em_clone = emitter.clone();
+            let _ = crate::sync_local_install_status_core(db, move |g| {
+                em_clone.emit("game-updated", g);
+            });
+            emitter.emit("library-updated", &serde_json::json!({}));
+            match res {
+                Ok(sr) => Ok(serde_json::to_value(sr).map_err(|e| e.to_string())?),
+                Err(_) => Ok(serde_json::json!({ "count": 0, "installed": 0, "uninstalled": 0 })),
+            }
+        }
+        "remove_android_steam_folder" => {
+            let folder = get_str_param(&params, &["path", "folder"])
+                .ok_or_else(|| "Missing Steam folder path".to_string())?;
+            let clean = folder.trim().trim_end_matches('/').to_string();
+            let mut custom_dirs: Vec<String> = db
+                .get_setting("android_steam_custom_dirs")
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            custom_dirs.retain(|d| d.trim_end_matches('/') != clean);
+            if let Ok(json) = serde_json::to_string(&custom_dirs) {
+                let _ = db.set_setting("android_steam_custom_dirs", &json);
+            }
+            SteamScanner::set_android_custom_steam_dirs(custom_dirs);
+            let em_clone = emitter.clone();
+            let _ = crate::sync_local_install_status_core(db, move |g| {
+                em_clone.emit("game-updated", g);
+            });
+            emitter.emit("library-updated", &serde_json::json!({}));
+            Ok(serde_json::json!({ "ok": true }))
+        }
 
         unknown => {
             eprintln!("[openplay-core] Unknown method invoked: {}", unknown);
             Err(format!("Method '{}' is not recognized by openplay-core", unknown))
         }
     }
+}
+
+fn emit_task_progress(
+    emitter: &DaemonEmitter,
+    id: &str,
+    title: &str,
+    detail: Option<&str>,
+    current: Option<usize>,
+    total: Option<usize>,
+    status: &str,
+) {
+    emitter.emit(
+        "background-task-progress",
+        &serde_json::json!({
+            "id": id,
+            "title": title,
+            "detail": detail,
+            "current": current,
+            "total": total,
+            "status": status,
+        }),
+    );
 }
 
 fn get_str_param(params: &serde_json::Value, keys: &[&str]) -> Option<String> {

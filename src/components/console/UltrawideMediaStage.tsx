@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { isAndroidPlatform } from "../../utils/ipc";
 
 interface UltrawideMediaStageProps {
   src: string;
@@ -75,40 +76,43 @@ export const UltrawideMediaStage: React.FC<UltrawideMediaStageProps> = ({
     onLoadedData?.();
   };
 
+  const onAndroid = isAndroidPlatform();
+
   return (
     <div
       className={`absolute inset-0 overflow-hidden pointer-events-none select-none transition-opacity duration-500 ease-out ${
         loaded || !isVideo ? "opacity-100" : "opacity-0"
       } ${className}`}
     >
-      {/* Layer 1: Content-Aware Edge-to-Edge Ambient Wing Bleed */}
-      {isVideo ? (
-        <video
-          ref={ambientVideoRef}
-          key={`amb-${src}`}
-          src={src}
-          autoPlay
-          loop={loop}
-          muted
-          playsInline
-          aria-hidden="true"
-          className="absolute inset-0 w-full h-full object-cover scale-115"
-          style={{
-            filter: "blur(54px) saturate(1.28) brightness(0.82)",
-          }}
-        />
-      ) : (
-        <img
-          key={`amb-${src}`}
-          src={src}
-          alt=""
-          aria-hidden="true"
-          className="absolute inset-0 w-full h-full object-cover scale-115"
-          style={{
-            filter: "blur(54px) saturate(1.28) brightness(0.82)",
-          }}
-        />
-      )}
+      {/* Layer 1: Content-Aware Edge-to-Edge Ambient Wing Bleed (Desktop ultrawide only; skipped on Android to avoid double video decoders) */}
+      {!onAndroid &&
+        (isVideo ? (
+          <video
+            ref={ambientVideoRef}
+            key={`amb-${src}`}
+            src={src}
+            autoPlay
+            loop={loop}
+            muted
+            playsInline
+            aria-hidden="true"
+            className="absolute inset-0 w-full h-full object-cover scale-115"
+            style={{
+              filter: "blur(54px) saturate(1.28) brightness(0.82)",
+            }}
+          />
+        ) : (
+          <img
+            key={`amb-${src}`}
+            src={src}
+            alt=""
+            aria-hidden="true"
+            className="absolute inset-0 w-full h-full object-cover scale-115"
+            style={{
+              filter: "blur(54px) saturate(1.28) brightness(0.82)",
+            }}
+          />
+        ))}
 
       {/* Layer 2: Full-Clarity Native-Height Centered Frame with Feathered Ultrawide Edges */}
       <div className="absolute inset-0 flex items-center justify-center overflow-hidden">
@@ -124,7 +128,11 @@ export const UltrawideMediaStage: React.FC<UltrawideMediaStageProps> = ({
             onLoadedData={handleReady}
             onEnded={onEnded}
             onError={onError}
-            className="console-ultrawide-center-feather h-full w-auto max-w-none min-w-[100vh] object-contain"
+            className={
+              onAndroid
+                ? "w-full h-full object-cover"
+                : "console-ultrawide-center-feather shrink-0 h-full w-auto max-w-none min-w-[100vh] object-cover"
+            }
             style={centerFilter ? { filter: centerFilter } : undefined}
           />
         ) : (
@@ -134,7 +142,11 @@ export const UltrawideMediaStage: React.FC<UltrawideMediaStageProps> = ({
             alt=""
             onLoad={handleReady}
             onError={onError}
-            className="console-ultrawide-center-feather h-full w-auto max-w-none min-w-[100vh] object-contain"
+            className={
+              onAndroid
+                ? "w-full h-full object-cover"
+                : "console-ultrawide-center-feather shrink-0 h-full w-auto max-w-none min-w-[100vh] object-cover"
+            }
             style={centerFilter ? { filter: centerFilter } : undefined}
           />
         )}

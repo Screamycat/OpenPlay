@@ -58,6 +58,7 @@ export interface AppConfig {
   // Playback & Media
   trailer_autoplay?: boolean;
   trailer_muted?: boolean;
+  trailer_volume?: number;
 
   // Linux Compatibility & Runner Settings
   linux_preferred_runner_id?: string;
@@ -104,6 +105,7 @@ export interface AppConfig {
   console_boot_splash_enabled?: boolean;
   console_boot_video_path?: string | null;
   console_auto_sign_in?: boolean;
+  console_default_home_view?: "carousel" | "grid";
   console_login_bg_video_path?: string | null;
   console_ui_sounds?: boolean;
   console_ui_volume?: number;
@@ -150,6 +152,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   console_boot_splash_enabled: true,
   console_boot_video_path: "/videos/splash boot/OpenPlay_Console_2K.mp4",
   console_auto_sign_in: false,
+  console_default_home_view: "carousel",
   console_login_bg_video_path: "/videos/login loop/50632-464085910_medium.mp4",
   console_ui_sounds: true,
   console_ui_volume: 0.45,
@@ -179,6 +182,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   panel_tint: "#0e0e11",
   trailer_autoplay: true,
   trailer_muted: true,
+  trailer_volume: 50,
   steamgriddb_nsfw: false,
   last_played_date_format: "date_and_time",
   enable_gamemode: true,

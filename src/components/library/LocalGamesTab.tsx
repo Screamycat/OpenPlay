@@ -2,6 +2,7 @@ import React, { useState, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Game } from "../../types/game";
 import { resolveImageSrc } from "../../utils/image";
+import { isAndroidPlatform } from "../../utils/ipc";
 import {
   FileCode,
   FolderOpen,
@@ -201,6 +202,8 @@ export const LocalGamesTab: React.FC<LocalGamesTabProps> = ({
     }
   };
 
+  const isAndroid = isAndroidPlatform();
+
   return (
     <div className="space-y-5 animate-in fade-in duration-200 text-zinc-200">
       {/* Title & Introduction */}
@@ -212,7 +215,9 @@ export const LocalGamesTab: React.FC<LocalGamesTabProps> = ({
           <span>Local Games & Executables</span>
         </h3>
         <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
-          Import standalone PC games, DRM-free titles, custom shortcuts, or entire game directories into OpenPlay. Titles and launch parameters are detected automatically.
+          {isAndroid
+            ? "Import custom Windows .exe games or folders (like freely imported PC titles in DroidDeck) directly into your Local library."
+            : "Import standalone PC games, DRM-free titles, custom shortcuts, or entire game directories into OpenPlay. Titles and launch parameters are detected automatically."}
         </p>
       </div>
 
@@ -233,30 +238,34 @@ export const LocalGamesTab: React.FC<LocalGamesTabProps> = ({
               Select Executable
             </span>
             <span className="text-[10px] text-zinc-400 leading-tight block mt-0.5">
-              Pick a binary, script (.sh), AppImage, or .exe file.
+              {isAndroid
+                ? "Pick a Windows .exe file from Internal Storage or SD Card."
+                : "Pick a binary, script (.sh), AppImage, or .exe file."}
             </span>
           </div>
         </button>
 
-        {/* Card 2: Installed System Apps */}
-        <button
-          type="button"
-          disabled={isScanning}
-          onClick={handleScanInstalledApps}
-          className="p-4 rounded-xl bg-[#12141f] border border-white/10 hover:border-emerald-500/40 hover:bg-emerald-500/10 text-left transition-all cursor-pointer group flex flex-col justify-between space-y-3"
-        >
-          <div className="p-2 rounded-lg bg-white/5 border border-white/10 text-emerald-400 group-hover:scale-105 transition-transform w-fit">
-            <AppWindow className="w-5 h-5" />
-          </div>
-          <div>
-            <span className="text-xs font-bold text-white block group-hover:text-emerald-300 transition-colors">
-              Installed System Apps
-            </span>
-            <span className="text-[10px] text-zinc-400 leading-tight block mt-0.5">
-              Scans Linux desktop launchers like Prism Launcher, Steam, Heroic, and Emulators.
-            </span>
-          </div>
-        </button>
+        {/* Card 2: Installed System Apps (Desktop Linux/Windows only) */}
+        {!isAndroid && (
+          <button
+            type="button"
+            disabled={isScanning}
+            onClick={handleScanInstalledApps}
+            className="p-4 rounded-xl bg-[#12141f] border border-white/10 hover:border-emerald-500/40 hover:bg-emerald-500/10 text-left transition-all cursor-pointer group flex flex-col justify-between space-y-3"
+          >
+            <div className="p-2 rounded-lg bg-white/5 border border-white/10 text-emerald-400 group-hover:scale-105 transition-transform w-fit">
+              <AppWindow className="w-5 h-5" />
+            </div>
+            <div>
+              <span className="text-xs font-bold text-white block group-hover:text-emerald-300 transition-colors">
+                Installed System Apps
+              </span>
+              <span className="text-[10px] text-zinc-400 leading-tight block mt-0.5">
+                Scans Linux desktop launchers like Prism Launcher, Steam, Heroic, and Emulators.
+              </span>
+            </div>
+          </button>
+        )}
 
         {/* Card 3: Folder Scanner */}
         <button

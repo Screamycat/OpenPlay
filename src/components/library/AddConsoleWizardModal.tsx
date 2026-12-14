@@ -1,5 +1,6 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { getAndroidBridge, isAndroidPlatform } from "../../utils/ipc";
 import {
   ConfiguredConsole,
   ConsolePreset,
@@ -32,6 +33,7 @@ interface AddConsoleWizardModalProps {
   isOpen: boolean;
   onClose: () => void;
   onConsoleAdded: (console: ConfiguredConsole, importedCount: number) => void;
+  editingConsole?: ConfiguredConsole | null;
 }
 
 type WizardStep = "console" | "emulator" | "customize";
@@ -65,9 +67,13 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
   isOpen,
   onClose,
   onConsoleAdded,
+  editingConsole = null,
 }) => {
+  const isEditing = Boolean(editingConsole);
+  const isAndroid = isAndroidPlatform();
   const [currentStep, setCurrentStep] = useState<WizardStep>("console");
   const [isLinux, setIsLinux] = useState<boolean>(() => {
+    if (isAndroidPlatform()) return false;
     if (typeof navigator !== "undefined") {
       const plat = (navigator.platform || navigator.userAgent || "").toLowerCase();
       return plat.includes("linux");
@@ -76,7 +82,7 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
   });
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || isAndroid) return;
     invoke<{ os?: string }>("get_system_info")
       .then((info) => {
         if (info?.os) {
@@ -84,7 +90,7 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
         }
       })
       .catch(() => {});
-  }, [isOpen]);
+  }, [isOpen, isAndroid]);
 
   // Step 1: Console state
   const [allPresets, setAllPresets] = useState<ConsolePreset[]>(CONSOLE_PRESETS);
@@ -118,6 +124,92 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
   // Submission state
   const [isSaving, setIsSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const resetWizardState = () => {
+    setCurrentStep("console");
+    setSearchQuery("");
+    setSortMode("popular");
+    setSelectedConsole(null);
+    setSelectedEmulator(null);
+    setExecutablePath("");
+    setSelectedCore("");
+    setCustomArgs("");
+    setIsEditingArgs(false);
+    setAvailableCores([]);
+    setIsEmulatorPickerOpen(false);
+    setIsInstalledAppsOpen(false);
+    setLinuxAppsError(null);
+    setLinuxAppSearch("");
+    setTabName("");
+    setRomDirectory("");
+    setStatusMessage(null);
+  };
+
+  // Guard so async preset refreshes never clobber edits once the modal is hydrated
+  const hydratedSessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      hydratedSessionRef.current = null;
+      return;
+    }
+    const sessionKey = editingConsole ? `edit:${editingConsole.id}` : "new";
+    if (hydratedSessionRef.current === sessionKey) {
+      return;
+    }
+    hydratedSessionRef.current = sessionKey;
+
+    if (editingConsole) {
+      const matchedPreset =
+        allPresets.find((p) => p.id === editingConsole.console_id) ||
+        allPresets.find(
+          (p) => p.name.toLowerCase() === editingConsole.name.toLowerCase()
+        ) || {
+          id: editingConsole.console_id || "custom",
+          name: editingConsole.name,
+          manufacturer: (editingConsole.manufacturer as ConsolePreset["manufacturer"]) || "Other",
+          year: 2020,
+          retroachievements: false,
+          popular_rank: 99,
+          extensions: editingConsole.extensions || [],
+          emulators: [
+            {
+              name: editingConsole.emulator_name,
+              emulator_type: editingConsole.emulator_type,
+              default_args: editingConsole.arguments_template || '"{rom_path}"',
+            },
+          ],
+        };
+
+      const matchedEmu =
+        matchedPreset.emulators.find(
+          (e) =>
+            e.name.toLowerCase() === editingConsole.emulator_name.toLowerCase() ||
+            e.emulator_type === editingConsole.emulator_type
+        ) || {
+          name: editingConsole.emulator_name,
+          emulator_type: editingConsole.emulator_type,
+          default_args: editingConsole.arguments_template || '"{rom_path}"',
+        };
+
+      setSelectedConsole(matchedPreset);
+      setSelectedEmulator(matchedEmu);
+      setExecutablePath(editingConsole.executable_path || "");
+      setSelectedCore(editingConsole.core_name || "");
+      setCustomArgs(editingConsole.arguments_template || "");
+      setTabName(editingConsole.name || matchedPreset.name);
+      setRomDirectory(editingConsole.rom_directory || "");
+      setIsEditingArgs(false);
+      setIsEmulatorPickerOpen(false);
+      setIsInstalledAppsOpen(false);
+      setLinuxAppsError(null);
+      setStatusMessage(null);
+      // Open directly on Step 3 (ROMs directory & name) so changing paths takes 1 click
+      setCurrentStep("customize");
+    } else {
+      resetWizardState();
+    }
+  }, [isOpen, editingConsole, allPresets]);
 
   // When a console is selected, pre-populate emulator and tab name
   const handleSelectConsole = (preset: ConsolePreset) => {
@@ -217,7 +309,7 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
     }
   };
 
-  // Toggle on-demand Linux installed apps / Flatpaks picker
+  // Toggle on-demand Linux / Android installed emulator picker
   const handleToggleInstalledApps = async () => {
     const nextOpen = !isInstalledAppsOpen;
     setIsInstalledAppsOpen(nextOpen);
@@ -225,10 +317,23 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
       setIsLoadingLinuxApps(true);
       setLinuxAppsError(null);
       try {
-        const apps = await invoke<InstalledEmulatorApp[]>("list_installed_linux_emulators");
-        setInstalledLinuxApps(apps || []);
+        if (isAndroid) {
+          const android = getAndroidBridge();
+          const emus = (await android?.listInstalledEmulators()) || [];
+          const mapped: InstalledEmulatorApp[] = emus.map((e) => ({
+            name: e.name,
+            command: e.executablePath,
+            source: "Android",
+            app_id: e.packageName,
+            desktop_file: e.packageName,
+          }));
+          setInstalledLinuxApps(mapped);
+        } else {
+          const apps = await invoke<InstalledEmulatorApp[]>("list_installed_linux_emulators");
+          setInstalledLinuxApps(apps || []);
+        }
       } catch (err: any) {
-        console.warn("Failed to list installed Linux emulators:", err);
+        console.warn("Failed to list installed emulators:", err);
         const msg = typeof err === "string" ? err : err?.message || "Failed to query installed apps";
         setLinuxAppsError(
           msg.includes("not recognized")
@@ -364,7 +469,7 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
 
     try {
       const consolePayload: ConfiguredConsole = {
-        id: `console_${selectedConsole.id}_${Date.now()}`,
+        id: editingConsole?.id || `console_${selectedConsole.id}_${Date.now()}`,
         console_id: selectedConsole.id,
         name: tabName.trim(),
         manufacturer: selectedConsole.manufacturer,
@@ -377,8 +482,11 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
             : undefined,
         rom_directory: romDirectory.trim(),
         arguments_template: customArgs.trim() || getDefaultArgsForOs(selectedEmulator, isLinux),
-        extensions: selectedConsole.extensions,
-        created_at: new Date().toISOString(),
+        extensions:
+          selectedConsole.extensions.length > 0
+            ? selectedConsole.extensions
+            : editingConsole?.extensions || [],
+        created_at: editingConsole?.created_at || new Date().toISOString(),
       };
 
       // 1. Save configured console in SQLite
@@ -391,6 +499,7 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
       });
 
       onConsoleAdded(consolePayload, importedCount);
+      resetWizardState();
       onClose();
     } catch (err: any) {
       console.error("Failed to add console:", err);
@@ -406,17 +515,19 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
   return (
     <div
       data-theme-part="add-console-modal"
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 theme-modal-backdrop animate-in fade-in duration-150"
+      className="fixed inset-0 z-[100] flex items-center justify-center p-2 lg:p-4 theme-modal-backdrop animate-in fade-in duration-150"
     >
       <div
         data-theme-part="modal-container"
-        className="relative w-full max-w-4xl h-[620px] theme-modal-container rounded-3xl flex flex-col overflow-hidden text-zinc-200"
+        className="relative w-full max-w-4xl h-[94vh] max-h-[94vh] lg:h-[620px] lg:max-h-[88vh] theme-modal-container rounded-2xl lg:rounded-3xl flex flex-col overflow-hidden text-zinc-200"
       >
         {/* Top Header */}
-        <div className="flex items-center justify-between px-6 py-4 theme-modal-header shrink-0">
+        <div className="flex items-center justify-between px-4 py-2.5 lg:px-6 lg:py-4 theme-modal-header shrink-0">
           <div className="flex items-center space-x-2.5">
-            <PlatformIcon platform="emulation" className="w-5 h-5 theme-accent-text" />
-            <h2 className="text-base font-bold text-white tracking-wide">Add Console & ROMs</h2>
+            <PlatformIcon platform="emulation" className="w-4 h-4 lg:w-5 lg:h-5 theme-accent-text" />
+            <h2 className="text-sm lg:text-base font-bold text-white tracking-wide">
+              {isEditing ? "Edit Console & ROMs" : "Add Console & ROMs"}
+            </h2>
           </div>
           <button
             onClick={onClose}
@@ -427,15 +538,15 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
         </div>
 
         {/* Modal Body: Left Steps Column + Right Content Area */}
-        <div className="flex-1 flex overflow-hidden">
+        <div className="flex-1 min-h-0 flex overflow-hidden">
           {/* Left Navigation Column */}
-          <div className="w-64 border-r border-white/10 p-4 flex flex-col justify-between bg-[#0c0e17]/80">
+          <div className="w-44 lg:w-64 border-r border-white/10 p-2.5 lg:p-4 flex flex-col justify-between bg-[#0c0e17]/80 shrink-0 overflow-y-auto">
             {/* Steps Navigation */}
-            <div className="space-y-2">
+            <div className="space-y-1.5 lg:space-y-2">
               {/* Step 1: Console */}
               <button
                 onClick={() => setCurrentStep("console")}
-                className={`w-full text-left p-3 rounded-2xl transition-all flex items-start space-x-3 cursor-pointer ${
+                className={`w-full text-left p-2 lg:p-3 rounded-xl lg:rounded-2xl transition-all flex items-start space-x-2 lg:space-x-3 cursor-pointer ${
                   currentStep === "console"
                     ? "theme-accent-subtle-bg theme-accent-text border theme-accent-subtle-border font-semibold shadow-sm"
                     : isStep1Valid
@@ -445,12 +556,12 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
               >
                 <PlatformIcon
                   platform={selectedConsole ? selectedConsole.id : "emulation"}
-                  className="w-5 h-5 mt-0.5 shrink-0"
+                  className="w-4 h-4 lg:w-5 lg:h-5 mt-0.5 shrink-0"
                   active={currentStep === "console"}
                 />
                 <div className="truncate">
-                  <div className="text-sm font-bold leading-tight">Console</div>
-                  <div className="text-[11px] opacity-70 truncate mt-0.5">
+                  <div className="text-xs lg:text-sm font-bold leading-tight">Console</div>
+                  <div className="text-[10px] lg:text-[11px] opacity-70 truncate mt-0.5">
                     {selectedConsole ? selectedConsole.name : "Choose console"}
                   </div>
                 </div>
@@ -460,7 +571,7 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
               <button
                 onClick={() => isStep1Valid && setCurrentStep("emulator")}
                 disabled={!isStep1Valid}
-                className={`w-full text-left p-3 rounded-2xl transition-all flex items-start space-x-3 ${
+                className={`w-full text-left p-2 lg:p-3 rounded-xl lg:rounded-2xl transition-all flex items-start space-x-2 lg:space-x-3 ${
                   !isStep1Valid
                     ? "opacity-40 cursor-not-allowed text-zinc-600"
                     : currentStep === "emulator"
@@ -468,10 +579,10 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
                     : "text-zinc-300 hover:bg-white/5 cursor-pointer"
                 }`}
               >
-                <Cpu className="w-5 h-5 mt-0.5 shrink-0" />
+                <Cpu className="w-4 h-4 lg:w-5 lg:h-5 mt-0.5 shrink-0" />
                 <div className="truncate">
-                  <div className="text-sm font-bold leading-tight">Emulator</div>
-                  <div className="text-[11px] opacity-70 truncate mt-0.5">
+                  <div className="text-xs lg:text-sm font-bold leading-tight">Emulator</div>
+                  <div className="text-[10px] lg:text-[11px] opacity-70 truncate mt-0.5">
                     {selectedEmulator ? selectedEmulator.name : "Select emulator"}
                   </div>
                 </div>
@@ -481,7 +592,7 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
               <button
                 onClick={() => isStep2Valid && setCurrentStep("customize")}
                 disabled={!isStep2Valid}
-                className={`w-full text-left p-3 rounded-2xl transition-all flex items-start space-x-3 ${
+                className={`w-full text-left p-2 lg:p-3 rounded-xl lg:rounded-2xl transition-all flex items-start space-x-2 lg:space-x-3 ${
                   !isStep2Valid
                     ? "opacity-40 cursor-not-allowed text-zinc-600"
                     : currentStep === "customize"
@@ -489,10 +600,10 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
                     : "text-zinc-300 hover:bg-white/5 cursor-pointer"
                 }`}
               >
-                <Sliders className="w-5 h-5 mt-0.5 shrink-0" />
+                <Sliders className="w-4 h-4 lg:w-5 lg:h-5 mt-0.5 shrink-0" />
                 <div className="truncate">
-                  <div className="text-sm font-bold leading-tight">Customize</div>
-                  <div className="text-[11px] opacity-70 truncate mt-0.5">
+                  <div className="text-xs lg:text-sm font-bold leading-tight">Customize</div>
+                  <div className="text-[10px] lg:text-[11px] opacity-70 truncate mt-0.5">
                     {romDirectory ? "ROMs directory set" : "Folder & options"}
                   </div>
                 </div>
@@ -500,11 +611,11 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
             </div>
 
             {/* Pinned Bottom-Left Action Button */}
-            <div className="pt-4 border-t border-white/10 space-y-2">
+            <div className="pt-2.5 lg:pt-4 border-t border-white/10 space-y-1.5 lg:space-y-2 shrink-0">
               <button
                 onClick={handleSaveAndAddConsole}
                 disabled={!isStep3Valid || isSaving}
-                className={`w-full py-3 px-4 rounded-2xl text-xs font-bold transition-all shadow-lg flex items-center justify-center space-x-2 ${
+                className={`w-full py-2 px-3 lg:py-3 lg:px-4 rounded-xl lg:rounded-2xl text-xs font-bold transition-all shadow-lg flex items-center justify-center space-x-2 ${
                   isStep3Valid && !isSaving
                     ? "theme-accent-btn active:scale-[0.98] cursor-pointer"
                     : "bg-white/5 border border-white/10 text-zinc-500 opacity-50 cursor-not-allowed"
@@ -513,12 +624,12 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
                 {isSaving ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Importing ROMs...</span>
+                    <span>{isEditing ? "Saving & Scanning..." : "Importing ROMs..."}</span>
                   </>
                 ) : (
                   <>
                     <Sparkles className="w-4 h-4" />
-                    <span>Add Console & Scan</span>
+                    <span>{isEditing ? "Save & Rescan" : "Add Console & Scan"}</span>
                   </>
                 )}
               </button>
@@ -631,8 +742,13 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
                           />
 
                           <div>
-                            <div className="text-sm font-bold text-white leading-tight">
-                              {preset.name}
+                            <div className="text-sm font-bold text-white leading-tight flex items-center gap-2">
+                              <span>{preset.name}</span>
+                              {preset.experimental && (
+                                <span className="text-[9.5px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/30 text-amber-300">
+                                  Experimental
+                                </span>
+                              )}
                             </div>
                             <div className="text-[11px] text-zinc-400 mt-0.5">
                               {preset.year} &bull; {preset.manufacturer}
@@ -731,10 +847,16 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
                       <FileCode className="w-5 h-5 text-indigo-400 shrink-0" />
                       <div className="min-w-0">
                         <div className="text-xs font-bold text-white">
-                          {isLinux ? "Emulator Executable / Command" : "Executable File (.exe)"}
+                          {isAndroid
+                            ? "Android Emulator App"
+                            : isLinux
+                            ? "Emulator Executable / Command"
+                            : "Executable File (.exe)"}
                         </div>
                         <div className="text-[11px] text-zinc-400 truncate">
-                          {isLinux
+                          {isAndroid
+                            ? "Pick an installed Android emulator (Dolphin, RetroArch, melonDS, Cemu, ARMSX2, Yuzu...)"
+                            : isLinux
                             ? "Pick an installed app/Flatpak, browse for a binary or AppImage, or enter a command"
                             : "Browse to locate the emulator executable"}
                         </div>
@@ -742,7 +864,7 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
                     </div>
 
                     <div className="flex items-center space-x-2 shrink-0">
-                      {isLinux && (
+                      {(isLinux || isAndroid) && (
                         <button
                           type="button"
                           onClick={handleToggleInstalledApps}
@@ -753,16 +875,18 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
                           }`}
                         >
                           <AppWindow className="w-3.5 h-3.5" />
-                          <span>Installed Apps</span>
+                          <span>{isAndroid ? "Installed Emulators" : "Installed Apps"}</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={handleBrowseExecutable}
-                        className="px-3.5 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded-xl text-xs font-semibold cursor-pointer transition-colors border border-white/10"
-                      >
-                        Browse...
-                      </button>
+                      {!isAndroid && (
+                        <button
+                          type="button"
+                          onClick={handleBrowseExecutable}
+                          className="px-3.5 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded-xl text-xs font-semibold cursor-pointer transition-colors border border-white/10"
+                        >
+                          Browse...
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -772,15 +896,17 @@ export const AddConsoleWizardModal: React.FC<AddConsoleWizardModalProps> = ({
                     value={executablePath}
                     onChange={(e) => setExecutablePath(e.target.value)}
                     placeholder={
-                      isLinux
+                      isAndroid
+                        ? "e.g. android://org.dolphinemu.dolphinemu or android://com.retroarch"
+                        : isLinux
                         ? "e.g. flatpak run org.DolphinEmu.dolphin-emu, /usr/bin/retroarch, or ~/Apps/PCSX2.AppImage"
                         : "e.g. C:\\Emulators\\Dolphin\\Dolphin.exe"
                     }
                     className="w-full bg-[#111420] border border-white/10 text-white font-mono text-[11px] rounded-xl px-3 py-2 focus:outline-none focus:border-[var(--app-accent-color)] placeholder-zinc-500"
                   />
 
-                  {/* On-Demand Installed Linux Apps / Flatpaks Picker */}
-                  {isLinux && isInstalledAppsOpen && (
+                  {/* On-Demand Installed Linux / Android Emulators Picker */}
+                  {(isLinux || isAndroid) && isInstalledAppsOpen && (
                     <div className="pt-3 border-t border-white/10 space-y-2">
                       <div className="relative">
                         <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />

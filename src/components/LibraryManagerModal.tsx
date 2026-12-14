@@ -18,10 +18,13 @@ import {
   Trash2,
 } from "lucide-react";
 import { LocalGamesTab } from "./library/LocalGamesTab";
+import { AndroidGamesPanel } from "./library/AndroidGamesPanel";
+import { AndroidSteamRunnerCard } from "./library/AndroidSteamRunnerCard";
 import { RetroAchievementsTab } from "./library/RetroAchievementsTab";
 import { EmulationTab } from "./library/EmulationTab";
 import { AppConfig } from "../types/config";
 import { PlatformIcon } from "./icons/PlatformIcons";
+import { isAndroidPlatform } from "../utils/ipc";
 
 interface ScanResult {
   count: number;
@@ -162,14 +165,14 @@ const EXTRA_PROVIDERS: ProviderMeta[] = [
   },
   {
     id: "googleplay",
-    name: "Google Play Games",
-    badge: "GPLAY",
+    name: "Android",
+    badge: "ANDROID",
     description:
-      "Import Android & PC games installed through Google Play Games on PC.",
+      "Import native Android games & APKs, track playtime, and sync your Android library (with future Google Play Games on PC support).",
     localNote:
-      "Scans Start Menu Programs\\Google Play Games shortcuts and launch targets.",
+      "Scans installed Android game packages & ports on Android devices, and prepares Play Games on PC integration.",
     hasCloudAuth: false,
-    hasPlaytimeSync: false,
+    hasPlaytimeSync: true,
     isInactive: true,
   },
   {
@@ -798,16 +801,16 @@ export const LibraryManagerModal: React.FC<LibraryManagerModalProps> = ({
     <div
       onClick={onClose}
       data-theme-part="library-manager-modal"
-      className="fixed inset-0 z-50 theme-modal-backdrop flex items-center justify-center p-4 select-none animate-in fade-in duration-150"
+      className="fixed inset-0 z-50 theme-modal-backdrop flex items-center justify-center p-2 sm:p-4 select-none animate-in fade-in duration-150"
     >
       <div
         onClick={(e) => e.stopPropagation()}
         data-theme-part="modal-container"
         data-gamepad-zone="modal"
-        className="w-full max-w-5xl theme-modal-container rounded-2xl flex flex-col h-[88vh] max-h-[880px] min-h-[640px] overflow-hidden"
+        className="w-full max-w-5xl theme-modal-container rounded-2xl flex flex-col h-[94vh] sm:h-[88vh] max-h-[880px] min-h-0 lg:min-h-[640px] overflow-hidden"
       >
         {/* Header Bar */}
-        <div className="flex items-center justify-between px-6 py-4 theme-modal-header shrink-0">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3 sm:py-4 theme-modal-header shrink-0">
           <div className="flex items-center space-x-3">
             <div className="p-2 theme-accent-subtle-bg border theme-accent-subtle-border rounded-xl theme-accent-text">
               <Layers className="w-5 h-5" />
@@ -957,7 +960,14 @@ export const LibraryManagerModal: React.FC<LibraryManagerModalProps> = ({
                 {EXTRA_PROVIDERS.map((prov) => {
                   const integ = getProviderInteg(prov.id);
                   const isActive = activeTab === prov.id;
-                  const isConnected = prov.hasCloudAuth ? integ.is_authenticated : false;
+                  const isInactiveOnThisPlatform =
+                    prov.id === "googleplay" ? !isAndroidPlatform() : Boolean(prov.isInactive);
+                  const isConnected =
+                    prov.id === "googleplay" && isAndroidPlatform()
+                      ? true
+                      : prov.hasCloudAuth
+                      ? integ.is_authenticated
+                      : false;
 
                   return (
                     <button
@@ -971,7 +981,7 @@ export const LibraryManagerModal: React.FC<LibraryManagerModalProps> = ({
                       className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-all cursor-pointer ${
                         isActive
                           ? getProviderBrandClasses(prov.id, true)
-                          : prov.isInactive
+                          : isInactiveOnThisPlatform
                           ? "text-slate-500 opacity-40 hover:opacity-80 hover:bg-white/[0.06]"
                           : isConnected
                           ? "text-slate-300 hover:text-white hover:bg-white/[0.06]"
@@ -982,7 +992,7 @@ export const LibraryManagerModal: React.FC<LibraryManagerModalProps> = ({
                         <PlatformIcon platform={prov.id} className="w-3.5 h-3.5 shrink-0" />
                         <span>{prov.name}</span>
                       </span>
-                      {prov.isInactive && (
+                      {isInactiveOnThisPlatform && (
                         <span className="text-[9px] px-1.5 py-0.2 rounded bg-white/10 text-slate-400 font-medium">
                           Soon
                         </span>
@@ -1029,6 +1039,11 @@ export const LibraryManagerModal: React.FC<LibraryManagerModalProps> = ({
                     Connect your Steam account or import games directly from local drives.
                   </p>
                 </div>
+
+                {/* Android Steam Runner & Local Library (DroidDeck / BanaNative / GameHub) */}
+                {isAndroidPlatform() && (
+                  <AndroidSteamRunnerCard onGamesChanged={onRefreshGames} />
+                )}
 
                 {/* 1. Account Authentication Card */}
                 <div className="theme-surface-card rounded-xl p-4 space-y-4">
@@ -1422,6 +1437,12 @@ export const LibraryManagerModal: React.FC<LibraryManagerModalProps> = ({
                   onGameAdded?.(game);
                   onRefreshGames?.();
                 }}
+                onBatchAdded={() => {
+                  onRefreshGames?.();
+                }}
+              />
+            ) : activeTab === "googleplay" && isAndroidPlatform() ? (
+              <AndroidGamesPanel
                 onBatchAdded={() => {
                   onRefreshGames?.();
                 }}

@@ -50,10 +50,7 @@ pub struct PluginInfo {
 }
 
 pub fn get_plugins_dir() -> PathBuf {
-    dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("OpenPlay")
-        .join("plugins")
+    crate::paths::app_data_dir().join("plugins")
 }
 
 pub fn list_installed_plugin_ids_in(plugins_dir: &Path) -> Vec<String> {

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "android"))]
 use tauri::Emitter;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -169,7 +170,7 @@ impl PlayniteScanner {
                             if let Ok(meta) = entry.metadata() {
                                 total += meta.len();
                                 file_count += 1;
-                                if file_count > 50_000 {
+                                if file_count > 250_000 {
                                     return Some(total);
                                 }
                             }
@@ -367,7 +368,7 @@ impl PlayniteScanner {
     pub fn parse_playnite_games(
         options: &PlayniteImportOptions,
         artwork_dest_dir: &Path,
-        app_handle: Option<&tauri::AppHandle>,
+        app_handle: Option<&crate::AppHandle>,
     ) -> Result<(Vec<Game>, usize), String> {
         let file = File::open(&options.zip_path).map_err(|e| format!("Failed to open zip file '{}': {}", options.zip_path, e))?;
         let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid zip archive: {}", e))?;

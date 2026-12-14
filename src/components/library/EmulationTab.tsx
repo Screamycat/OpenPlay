@@ -8,6 +8,7 @@ import {
   Plus,
   RefreshCw,
   Trash2,
+  Pencil,
   CheckCircle2,
   AlertCircle,
   Loader2,
@@ -29,6 +30,7 @@ export const EmulationTab: React.FC<EmulationTabProps> = ({
   const [games, setGames] = useState<Game[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isWizardOpen, setIsWizardOpen] = useState(false);
+  const [editingConsole, setEditingConsole] = useState<ConfiguredConsole | null>(null);
   const [scanningConsoleId, setScanningConsoleId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
@@ -122,7 +124,10 @@ export const EmulationTab: React.FC<EmulationTabProps> = ({
         </div>
 
         <button
-          onClick={() => setIsWizardOpen(true)}
+          onClick={() => {
+            setEditingConsole(null);
+            setIsWizardOpen(true);
+          }}
           className="px-4 py-2.5 theme-accent-btn font-bold rounded-xl text-xs flex items-center space-x-2 transition-all shadow-md active:scale-95 cursor-pointer shrink-0"
         >
           <Plus className="w-4 h-4" />
@@ -218,13 +223,25 @@ export const EmulationTab: React.FC<EmulationTabProps> = ({
                       </div>
                     </div>
 
-                    <button
-                      onClick={() => handleDeleteConsole(conf)}
-                      title="Remove console profile"
-                      className="p-1.5 text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center space-x-1">
+                      <button
+                        onClick={() => {
+                          setEditingConsole(conf);
+                          setIsWizardOpen(true);
+                        }}
+                        title="Edit console path & emulator"
+                        className="p-1.5 text-zinc-500 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        onClick={() => handleDeleteConsole(conf)}
+                        title="Remove console profile"
+                        className="p-1.5 text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
 
                   {/* Console Details */}
@@ -283,16 +300,24 @@ export const EmulationTab: React.FC<EmulationTabProps> = ({
         </div>
       )}
 
-      {/* Add Console Wizard Modal */}
+      {/* Add / Edit Console Wizard Modal */}
       <AddConsoleWizardModal
         isOpen={isWizardOpen}
-        onClose={() => setIsWizardOpen(false)}
-        onConsoleAdded={(newConsole, count) => {
+        editingConsole={editingConsole}
+        onClose={() => {
+          setIsWizardOpen(false);
+          setEditingConsole(null);
+        }}
+        onConsoleAdded={(savedConsole, count) => {
+          const wasEditing = Boolean(editingConsole);
+          setEditingConsole(null);
           loadData();
           onRefreshGames?.();
           setStatusMsg({
             type: "success",
-            text: `Successfully added '${newConsole.name}' and imported ${count} retro game(s)!`,
+            text: wasEditing
+              ? `Updated '${savedConsole.name}' and refreshed ${count} title(s)!`
+              : `Successfully added '${savedConsole.name}' and imported ${count} retro game(s)!`,
           });
         }}
       />

@@ -56,6 +56,9 @@ interface ConsoleModeRootProps {
   onOpenConsoleThemes: () => void;
   onOpenSettings: () => void;
   onExitConsoleMode: () => void;
+  onFocusedGameChange?: (game: Game | null) => void;
+  onStageChange?: (stage: ConsoleStage) => void;
+  skipIntro?: boolean;
 }
 
 const DEFAULT_FALLBACK_PROFILE: ConsoleProfile = {
@@ -87,6 +90,9 @@ export const ConsoleModeRoot: React.FC<ConsoleModeRootProps> = ({
   onOpenConsoleThemes,
   onOpenSettings,
   onExitConsoleMode,
+  onFocusedGameChange,
+  onStageChange,
+  skipIntro = false,
 }) => {
   const { isControllerActive } = useGamepad();
 
@@ -111,6 +117,9 @@ export const ConsoleModeRoot: React.FC<ConsoleModeRootProps> = ({
   }, [appConfig.console_profiles]);
 
   const initialStage: ConsoleStage = useMemo(() => {
+    if (skipIntro) {
+      return "home";
+    }
     if (appConfig.console_boot_splash_enabled !== false) {
       return "splash";
     }
@@ -124,7 +133,13 @@ export const ConsoleModeRoot: React.FC<ConsoleModeRootProps> = ({
   const [selectedProfileId, setSelectedProfileId] = useState<string>(
     appConfig.console_active_profile_id || profiles[0]?.id || "default-player"
   );
-  const [selectedGameId, setSelectedGameId] = useState<string | null>(null);
+  const [selectedGameId, setSelectedGameId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem("openplay_console_last_game_id") || null;
+    } catch {
+      return null;
+    }
+  });
   const [detailsGameId, setDetailsGameId] = useState<string | null>(null);
   const [activePreset, setActivePreset] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -144,14 +159,30 @@ export const ConsoleModeRoot: React.FC<ConsoleModeRootProps> = ({
   }, [activeSessionGameId, launchingGameId]);
 
   const defaultHomeViewFromTheme: ConsoleHomeViewMode = useMemo(() => {
+    if (appConfig.console_default_home_view === "grid") return "grid";
+    if (appConfig.console_default_home_view === "carousel") return "carousel";
     const val = activeConsoleTheme?.config_values?.default_home_view;
     if (typeof val === "string" && val.toLowerCase().includes("grid")) {
       return "grid";
     }
     return "carousel";
-  }, [activeConsoleTheme?.manifest.id, activeConsoleTheme?.config_values?.default_home_view]);
+  }, [
+    appConfig.console_default_home_view,
+    activeConsoleTheme?.manifest.id,
+    activeConsoleTheme?.config_values?.default_home_view,
+  ]);
 
   const [viewMode, setViewMode] = useState<ConsoleHomeViewMode>(defaultHomeViewFromTheme);
+
+  // Keep Console Home view aligned immediately if user changes Default Home Layout in Settings
+  useEffect(() => {
+    if (
+      appConfig.console_default_home_view === "grid" ||
+      appConfig.console_default_home_view === "carousel"
+    ) {
+      setViewMode(appConfig.console_default_home_view);
+    }
+  }, [appConfig.console_default_home_view]);
 
   // Sync UI sound effects and auto-mute while a game is running
   useEffect(() => {
@@ -226,6 +257,45 @@ export const ConsoleModeRoot: React.FC<ConsoleModeRootProps> = ({
     }
     return null;
   }, [games, detailsGameId]);
+
+  // Mark Console Mode session as active once past boot & profile login so returning from a heavy
+  // game (even after Android LMK recreates the WebView) never replays the boot splash or profile login!
+  useEffect(() => {
+    onStageChange?.(stage);
+    if (stage === "home" || stage === "details") {
+      try {
+        localStorage.setItem("openplay_console_session_active", "1");
+      } catch {}
+    }
+  }, [stage, onStageChange]);
+
+  useEffect(() => {
+    if (selectedGameId) {
+      try {
+        localStorage.setItem("openplay_console_last_game_id", selectedGameId);
+      } catch {}
+    }
+  }, [selectedGameId]);
+
+  const focusedConsoleGame = useMemo(() => {
+    if (stage === "splash" || stage === "profile") return null;
+    if (stage === "details" && detailsGame) return detailsGame;
+    if (selectedGameId) {
+      const found = games.find((g) => g.id === selectedGameId);
+      if (found) return found;
+    }
+    return games[0] ?? null;
+  }, [stage, detailsGame, selectedGameId, games]);
+
+  useEffect(() => {
+    onFocusedGameChange?.(focusedConsoleGame);
+  }, [focusedConsoleGame, onFocusedGameChange]);
+
+  useEffect(() => {
+    return () => {
+      onFocusedGameChange?.(null);
+    };
+  }, [onFocusedGameChange]);
 
   const activeSessionGame = useMemo(() => {
     if (!activeSessionGameId) return null;

@@ -4,6 +4,10 @@ import { listen } from "@tauri-apps/api/event";
 import { Game } from "../types/game";
 import { Achievement } from "../types/achievement";
 import { formatUnlockDate } from "../utils/date";
+import {
+  gameDirectlySupportsAchievements,
+  isRetroAchievementsGame,
+} from "../utils/merger";
 import { AchievementDetailModal } from "./AchievementDetailModal";
 import {
   Trophy,
@@ -40,25 +44,19 @@ export const AchievementsTab: React.FC<AchievementsTabProps> = ({
   const syncedGameIdsRef = useRef<Set<string>>(new Set());
 
   const srcLower = game.source.toLowerCase();
-  const supportsAchievements =
-    (srcLower === "steam" && !!game.source_id) ||
-    (srcLower === "epic" && (!!game.source_id || !!game.notes?.includes("namespace:"))) ||
-    (srcLower === "gog" && !!game.source_id) ||
-    (srcLower === "xbox" && !!game.source_id) ||
-    ((srcLower === "ea app" || srcLower === "ea") && !!game.source_id) ||
-    srcLower.includes("retro");
-  const storeLabel =
-    srcLower === "epic"
-      ? "Epic Games"
-      : srcLower === "gog"
-      ? "GOG Galaxy"
-      : srcLower === "xbox"
-      ? "Xbox Live"
-      : srcLower === "ea app" || srcLower === "ea"
-      ? "EA App"
-      : srcLower.includes("retro")
-      ? "RetroAchievements"
-      : "Steam";
+  const isRetro = isRetroAchievementsGame(game);
+  const supportsAchievements = gameDirectlySupportsAchievements(game);
+  const storeLabel = isRetro
+    ? "RetroAchievements"
+    : srcLower === "epic"
+    ? "Epic Games"
+    : srcLower === "gog"
+    ? "GOG Galaxy"
+    : srcLower === "xbox"
+    ? "Xbox Live"
+    : srcLower === "ea app" || srcLower === "ea"
+    ? "EA App"
+    : "Steam";
 
   // 1. Initial Load from Local SQLite Cache
   const loadCachedAchievements = async (autoSyncIfEmpty = true) => {
@@ -223,8 +221,7 @@ export const AchievementsTab: React.FC<AchievementsTabProps> = ({
           Achievements Unavailable
         </h4>
         <p className="text-xs text-zinc-400 max-w-md mx-auto leading-relaxed">
-          Achievement synchronization is supported for Steam and Epic Games titles.
-          RetroAchievements for ROMs and emulation will be supported in an upcoming update!
+          No achievement data linked for this title yet. Connect Steam, Epic, GOG, Xbox, EA, or RetroAchievements in Library Manager to sync trophies.
         </p>
       </div>
     );

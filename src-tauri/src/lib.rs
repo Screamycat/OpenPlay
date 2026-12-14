@@ -8,10 +8,13 @@ pub mod http;
 pub mod launcher;
 pub mod metadata;
 pub mod models;
+pub mod paths;
 pub mod plugins;
 pub mod saves;
 pub mod scanner;
 pub mod themes;
+#[cfg(target_os = "android")]
+pub mod android_jni;
 
 use autostart::AutostartManager;
 use db::Database;
@@ -39,8 +42,21 @@ use scanner::providers::{
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Arc;
+#[cfg(not(target_os = "android"))]
 use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindowBuilder};
 
+#[cfg(target_os = "android")]
+#[derive(Clone)]
+pub struct AppHandle;
+
+#[cfg(target_os = "android")]
+impl AppHandle {
+    pub fn emit<S: serde::Serialize + Clone>(&self, _event: &str, _payload: S) -> Result<(), ()> {
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "android"))]
 struct AppState {
     db: Arc<Database>,
     native_gamepad: Arc<std::sync::Mutex<NativeGamepadSnapshot>>,
@@ -327,10 +343,55 @@ fn repair_games_batch(db: &Database, games: &mut [Game]) {
             );
             repaired_count += 1;
         }
+
+        // Repair local games whose size_on_disk was previously recorded as just the executable file size
+        if game.is_installed {
+            let inst_dir = game
+                .install_directory
+                .as_deref()
+                .map(std::path::Path::new)
+                .filter(|p| p.is_dir() && !scanner::local::LocalScanner::is_generic_container_dir(p));
+            if let Some(dir) = inst_dir {
+                let exe_path = game.executable_path.as_deref().map(std::path::Path::new);
+                let exe_bytes = exe_path
+                    .filter(|p| p.is_file())
+                    .and_then(|p| std::fs::metadata(p).map(|m| m.len()).ok());
+                let cur = game.size_on_disk.unwrap_or(0);
+                let looks_like_exe_only = cur == 0
+                    || (exe_bytes.is_some() && exe_bytes == Some(cur))
+                    || cur < 2_000_000;
+                if looks_like_exe_only {
+                    if let Some(folder_bytes) =
+                        scanner::local::LocalScanner::resolve_game_install_size(Some(dir), exe_path)
+                    {
+                        if folder_bytes > cur {
+                            game.size_on_disk = Some(folder_bytes);
+                            let _ = db.save_game_exact(game);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if !updates.is_empty() {
         let _ = db.batch_update_game_installed(&updates);
+    }
+
+    // Stamp live `needs_update` flag from Steam local manifests (`StateFlags & 2 != 0`)
+    let steam_updates = SteamScanner::get_apps_needing_update();
+    if !steam_updates.is_empty() {
+        for game in games.iter_mut() {
+            if game.is_installed && game.source.eq_ignore_ascii_case("steam") {
+                let aid = game
+                    .source_id
+                    .as_deref()
+                    .or_else(|| game.id.strip_prefix("steam_"));
+                if let Some(id) = aid {
+                    game.needs_update = steam_updates.contains(id);
+                }
+            }
+        }
     }
 
     if repaired_count > 0 {
@@ -423,21 +484,74 @@ pub fn find_matching_existing_game_idx(existing_games: &[Game], incoming: &Game)
         }
     }
 
-    // 4. Title match (prioritizing uninstalled local/manual/emulation entries, then richness & playtime)
+    let incoming_is_emu = incoming.source.eq_ignore_ascii_case("Emulation")
+        || incoming.id.starts_with("rom_")
+        || incoming.emulator_id.is_some();
+
+    let is_emu_entry = |g: &Game| -> bool {
+        let src = g.source.trim().to_lowercase();
+        src == "emulation"
+            || src.contains("retro")
+            || g.id.starts_with("rom_")
+            || g.id.starts_with("ra_")
+            || g.emulator_id.is_some()
+    };
+
+    // Never allow an emulated console ROM to hijack an unrelated storefront/PC game (e.g. an
+    // uninstalled Xbox or Local PC row for Banjo-Tooie / Cuphead / Minecraft Dungeons), and
+    // never allow a non-emulated PC game to hijack an emulated ROM row.
     let mut candidates: Vec<usize> = existing_games
         .iter()
         .enumerate()
-        .filter(|(_, eg)| eg.id != incoming.id && titles_match_for_relink(&eg.title, &incoming.title))
+        .filter(|(_, eg)| {
+            if eg.id == incoming.id || !titles_match_for_relink(&eg.title, &incoming.title) {
+                return false;
+            }
+            let eg_is_emu = is_emu_entry(eg);
+            if incoming_is_emu {
+                if !eg_is_emu {
+                    return false;
+                }
+                // If both specify concrete console platforms (beyond generic "Retro"), require overlap
+                let in_plats: Vec<String> = incoming
+                    .platforms
+                    .iter()
+                    .map(|p| p.trim().to_lowercase())
+                    .filter(|p| !p.is_empty() && p != "retro")
+                    .collect();
+                let eg_plats: Vec<String> = eg
+                    .platforms
+                    .iter()
+                    .map(|p| p.trim().to_lowercase())
+                    .filter(|p| !p.is_empty() && p != "retro")
+                    .collect();
+                if !in_plats.is_empty() && !eg_plats.is_empty() {
+                    let same_plat = in_plats.iter().any(|ip| {
+                        eg_plats.iter().any(|ep| {
+                            // Keep Switch 2 and Switch 1 strictly distinct (avoid "nintendo switch 2".contains("nintendo switch"))
+                            let ip_s2 = ip.contains("switch 2") || ip.contains("switch2");
+                            let ep_s2 = ep.contains("switch 2") || ep.contains("switch2");
+                            if ip_s2 != ep_s2 {
+                                return false;
+                            }
+                            ep == ip || ep.contains(ip) || ip.contains(ep)
+                        })
+                    });
+                    if !same_plat {
+                        return false;
+                    }
+                }
+                true
+            } else {
+                !eg_is_emu
+            }
+        })
         .map(|(idx, _)| idx)
         .collect();
 
     if candidates.is_empty() {
         return None;
     }
-
-    let incoming_is_emu = incoming.source.eq_ignore_ascii_case("Emulation")
-        || incoming.id.starts_with("rom_")
-        || incoming.emulator_id.is_some();
 
     candidates.sort_by(|&a_idx, &b_idx| {
         let a = &existing_games[a_idx];
@@ -527,6 +641,11 @@ pub fn merge_incoming_into_existing_game(existing: &Game, incoming: &Game) -> Ga
         if !emu_id.trim().is_empty() {
             merged.emulator_id = Some(emu_id.clone());
         }
+    }
+    if incoming.source.eq_ignore_ascii_case("Emulation")
+        && merged.source.eq_ignore_ascii_case("RetroAchievements")
+    {
+        merged.source = "Emulation".to_string();
     }
     for plat in &incoming.platforms {
         if !plat.trim().is_empty() && !merged.platforms.iter().any(|p| p.eq_ignore_ascii_case(plat)) {
@@ -630,16 +749,19 @@ pub fn merge_incoming_into_existing_game(existing: &Game, incoming: &Game) -> Ga
     merged
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_games(state: State<'_, AppState>) -> Result<Vec<Game>, String> {
     sync_and_get_all_games_core(&state.db)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_all_games(state: State<'_, AppState>) -> Result<Vec<Game>, String> {
     sync_and_get_all_games_core(&state.db)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_games_page(
     limit: Option<usize>,
@@ -655,6 +777,7 @@ async fn get_games_page(
     )
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_game_by_id(
     game_id: String,
@@ -663,16 +786,19 @@ async fn get_game_by_id(
     state.db.get_game_by_id(&game_id)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_steam_integration(state: State<'_, AppState>) -> Result<LibraryIntegration, String> {
     state.db.get_integration("steam")
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn save_steam_integration(integration: LibraryIntegration, state: State<'_, AppState>) -> Result<(), String> {
     state.db.save_integration(&integration)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn authenticate_steam_account(
     id_or_vanity: String,
@@ -690,6 +816,7 @@ async fn authenticate_steam_account(
     Ok(integration)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn logout_steam(state: State<'_, AppState>) -> Result<LibraryIntegration, String> {
     let mut integration = state.db.get_integration("steam").unwrap_or_default();
@@ -701,6 +828,7 @@ fn logout_steam(state: State<'_, AppState>) -> Result<LibraryIntegration, String
     Ok(integration)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn open_steam_login_window(app_handle: AppHandle) -> Result<(), String> {
     if let Some(existing) = app_handle.get_webview_window("steam_login") {
@@ -748,16 +876,19 @@ async fn open_steam_login_window(app_handle: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_epic_integration(state: State<'_, AppState>) -> Result<LibraryIntegration, String> {
     state.db.get_integration("epic")
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn save_epic_integration(integration: LibraryIntegration, state: State<'_, AppState>) -> Result<(), String> {
     state.db.save_integration(&integration)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn open_epic_login_window(app_handle: AppHandle) -> Result<(), String> {
     if let Some(existing) = app_handle.get_webview_window("epic_login") {
@@ -822,6 +953,7 @@ async fn open_epic_login_window(app_handle: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn authenticate_epic_code(
     code: String,
@@ -841,6 +973,7 @@ async fn authenticate_epic_code(
     Ok(integration)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn logout_epic(state: State<'_, AppState>) -> Result<LibraryIntegration, String> {
     let mut integration = state.db.get_integration("epic").unwrap_or_default();
@@ -904,19 +1037,24 @@ pub fn apply_remote_play_update(
         }
     }
 
-    if let Some(lp_raw) = new_lp {
-        let lp_trimmed = lp_raw.trim();
-        if !lp_trimmed.is_empty() && !lp_trimmed.eq_ignore_ascii_case("never") && lp_trimmed != "0" {
-            let strictly_newer =
-                is_strictly_newer_last_played(game.last_played.as_deref(), Some(lp_trimmed));
-            let merged_lp =
-                cloud_sync::merge_last_played(game.last_played.as_deref(), Some(lp_trimmed));
-            if merged_lp != game.last_played {
-                game.last_played = merged_lp;
-                changed = true;
-            }
-            if strictly_newer && allow_external_flag {
-                remote_activity_detected = true;
+    let has_verified_playtime = game.playtime_seconds > 0 || new_pt.map(|pt| pt > 0).unwrap_or(false);
+    let explicitly_zero_playtime = new_pt == Some(0) && !has_verified_playtime;
+
+    if !explicitly_zero_playtime {
+        if let Some(lp_raw) = new_lp {
+            let lp_trimmed = lp_raw.trim();
+            if !lp_trimmed.is_empty() && !lp_trimmed.eq_ignore_ascii_case("never") && lp_trimmed != "0" {
+                let strictly_newer =
+                    is_strictly_newer_last_played(game.last_played.as_deref(), Some(lp_trimmed));
+                let merged_lp =
+                    cloud_sync::merge_last_played(game.last_played.as_deref(), Some(lp_trimmed));
+                if merged_lp != game.last_played {
+                    game.last_played = merged_lp;
+                    changed = true;
+                }
+                if strictly_newer && allow_external_flag {
+                    remote_activity_detected = true;
+                }
             }
         }
     }
@@ -971,6 +1109,7 @@ fn preserve_and_detect_scanned_provenance(
     );
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn scan_epic_library(state: State<'_, AppState>) -> Result<ScanResult, String> {
     scan_epic_library_core(&state.db).await
@@ -1176,6 +1315,7 @@ pub struct ScanResult {
     pub uninstalled: usize,
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn scan_steam_library(state: State<'_, AppState>) -> Result<ScanResult, String> {
     scan_steam_library_core(&state.db).await
@@ -1237,16 +1377,19 @@ pub async fn scan_steam_library_core(db: &Arc<Database>) -> Result<ScanResult, S
     })
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_provider_integration(provider: String, state: State<'_, AppState>) -> Result<LibraryIntegration, String> {
     state.db.get_integration(&provider)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn save_provider_integration(integration: LibraryIntegration, state: State<'_, AppState>) -> Result<(), String> {
     state.db.save_integration(&integration)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn logout_provider(provider: String, state: State<'_, AppState>) -> Result<LibraryIntegration, String> {
     let mut integration = state.db.get_integration(&provider).unwrap_or_default();
@@ -1261,6 +1404,7 @@ fn logout_provider(provider: String, state: State<'_, AppState>) -> Result<Libra
     Ok(integration)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn open_gog_login_window(app_handle: AppHandle) -> Result<(), String> {
     if let Some(existing) = app_handle.get_webview_window("gog_login") {
@@ -1331,6 +1475,7 @@ pub async fn authenticate_gog_code_core(
     Ok(integration)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn authenticate_gog_code(
     code: String,
@@ -1339,6 +1484,7 @@ async fn authenticate_gog_code(
     authenticate_gog_code_core(&state.db, &code).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn open_xbox_login_window(app_handle: AppHandle) -> Result<(), String> {
     if let Some(existing) = app_handle.get_webview_window("xbox_login") {
@@ -1454,6 +1600,7 @@ pub async fn authenticate_xbox_token_core(
     Ok(integration)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn authenticate_xbox_token(
     token: String,
@@ -1462,6 +1609,7 @@ async fn authenticate_xbox_token(
     authenticate_xbox_token_core(&state.db, &token).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn open_battlenet_login_window(app_handle: AppHandle) -> Result<(), String> {
     if let Some(existing) = app_handle.get_webview_window("battlenet_login") {
@@ -1589,6 +1737,7 @@ pub async fn authenticate_battlenet_payload_core(
     Ok(integration)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn authenticate_battlenet_payload(
     payload: String,
@@ -1597,6 +1746,7 @@ async fn authenticate_battlenet_payload(
     authenticate_battlenet_payload_core(&state.db, &payload).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn open_ea_login_window(app_handle: AppHandle) -> Result<(), String> {
     if let Some(existing) = app_handle.get_webview_window("ea_login") {
@@ -1709,6 +1859,7 @@ pub async fn authenticate_ea_token_core(
     Ok(integration)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn authenticate_ea_token(
     token: String,
@@ -1717,6 +1868,7 @@ async fn authenticate_ea_token(
     authenticate_ea_token_core(&state.db, &token).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn open_ubisoft_login_window(app_handle: AppHandle) -> Result<(), String> {
     if let Some(existing) = app_handle.get_webview_window("ubisoft_login") {
@@ -1942,6 +2094,7 @@ pub async fn authenticate_ubisoft_ticket_core(
     Ok(integration)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn authenticate_ubisoft_ticket(
     payload: String,
@@ -1950,6 +2103,7 @@ async fn authenticate_ubisoft_ticket(
     authenticate_ubisoft_ticket_core(&state.db, &payload).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn open_amazon_login_window(app_handle: AppHandle) -> Result<(), String> {
     if let Some(existing) = app_handle.get_webview_window("amazon_login") {
@@ -2021,6 +2175,7 @@ pub async fn authenticate_amazon_code_core(
     Ok(integration)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn authenticate_amazon_code(
     code: String,
@@ -2107,6 +2262,7 @@ async fn enrich_scanned_provider_game(
     }
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn scan_provider_library(
     provider: String,
@@ -2374,7 +2530,8 @@ pub async fn scan_provider_library_core(
             if integration.import_installed {
                 installed_games = RiotScanner::scan_installed_games()?;
             }
-            if integration.import_uninstalled {
+            let riot_present = !installed_games.is_empty() || RiotScanner::find_riot_client_exe().is_some();
+            if integration.import_uninstalled && (integration.is_authenticated || (riot_present && integration.last_sync.is_some())) {
                 let installed_ids: std::collections::HashSet<String> = installed_games
                     .iter()
                     .filter_map(|g| g.source_id.clone())
@@ -2489,6 +2646,7 @@ pub async fn scan_provider_library_core(
     })
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn sync_all_libraries(
     playtime_only: Option<bool>,
@@ -2649,6 +2807,22 @@ pub async fn sync_all_libraries_core(
             }
         }
 
+        // E. RetroAchievements: sync played games, playtime, last played, and achievements if configured
+        let ra_creds = db.get_app_config().ok().and_then(|cfg| {
+            let u = cfg.retroachievements_username.as_deref().unwrap_or("").trim().to_string();
+            let k = cfg.retroachievements_api_key.as_deref().unwrap_or("").trim().to_string();
+            if !u.is_empty() && !k.is_empty() { Some((u, k)) } else { None }
+        });
+        if let Some((ra_user, ra_key)) = ra_creds {
+            let sink = app_handle.map(|a| crate::launcher::LauncherEventSink::Tauri(a.clone()));
+            let running = GameLauncher::get_running_games(sink.as_ref(), Some(db));
+            if running.is_empty() {
+                if let Err(e) = sync_retroachievements_core(app_handle, db, &ra_user, &ra_key).await {
+                    eprintln!("[BackgroundSync] Notice while syncing RetroAchievements: {}", e);
+                }
+            }
+        }
+
         if let Some(app) = app_handle {
             let _ = app.emit("library-sync-complete", serde_json::json!({
                 "playtime_only": true,
@@ -2689,6 +2863,50 @@ pub async fn sync_all_libraries_core(
         }
     }
 
+    // Sync RetroAchievements if configured (respecting gaming guard)
+    let ra_creds = db.get_app_config().ok().and_then(|cfg| {
+        let u = cfg.retroachievements_username.as_deref().unwrap_or("").trim().to_string();
+        let k = cfg.retroachievements_api_key.as_deref().unwrap_or("").trim().to_string();
+        if !u.is_empty() && !k.is_empty() { Some((u, k)) } else { None }
+    });
+    if let Some((ra_user, ra_key)) = ra_creds {
+        let sink = app_handle.map(|a| crate::launcher::LauncherEventSink::Tauri(a.clone()));
+        let running = GameLauncher::get_running_games(sink.as_ref(), Some(db));
+        if running.is_empty() {
+            if let Err(e) = sync_retroachievements_core(app_handle, db, &ra_user, &ra_key).await {
+                eprintln!("[BackgroundSync] Notice while syncing RetroAchievements: {}", e);
+            }
+        }
+    }
+
+    // Rescan configured Emulation console ROM folders (respecting gaming guard)
+    if let Ok(consoles) = db.get_configured_consoles() {
+        for console in consoles {
+            let sink = app_handle.map(|a| crate::launcher::LauncherEventSink::Tauri(a.clone()));
+            let running = GameLauncher::get_running_games(sink.as_ref(), Some(db));
+            if !running.is_empty() {
+                eprintln!("[BackgroundSync] Aborting console ROM sync: game launched ({:?})", running);
+                break;
+            }
+            let app_clone = app_handle.cloned();
+            match scan_and_import_console_roms_core(db, &console.id, move |g| {
+                if let Some(ref app) = app_clone {
+                    let _ = app.emit("game-updated", g);
+                }
+            })
+            .await
+            {
+                Ok(added) => {
+                    total_res.count += added as usize;
+                    total_res.installed += added as usize;
+                }
+                Err(e) => {
+                    eprintln!("[BackgroundSync] Notice while scanning console '{}': {}", console.name, e);
+                }
+            }
+        }
+    }
+
     if let Some(app) = app_handle {
         let _ = app.emit("library-sync-complete", serde_json::json!({
             "playtime_only": false,
@@ -2701,11 +2919,13 @@ pub async fn sync_all_libraries_core(
     Ok(total_res)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn clear_all_games(state: State<'_, AppState>) -> Result<(), String> {
     state.db.clear_all_games()
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn fetch_game_metadata(game_id: String, state: State<'_, AppState>) -> Result<Game, String> {
     let mut game = state
@@ -2777,6 +2997,7 @@ async fn fetch_game_metadata(game_id: String, state: State<'_, AppState>) -> Res
     Ok(game)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_steam_current_players(appid: String) -> Result<u32, String> {
     SteamMetadataFetcher::fetch_current_players(&appid).await
@@ -2823,6 +3044,7 @@ pub async fn get_game_current_players_core(
     }
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_game_current_players(
     title: Option<String>,
@@ -2831,6 +3053,7 @@ async fn get_game_current_players(
     get_game_current_players_core(title, appid).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_steam_news(appid: String) -> Result<Vec<SteamNewsItem>, String> {
     SteamMetadataFetcher::fetch_game_news(&appid).await
@@ -2879,6 +3102,7 @@ pub async fn get_game_news_core(
     }
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_game_news(
     game_id: Option<String>,
@@ -2888,11 +3112,13 @@ async fn get_game_news(
     get_game_news_core(game_id, title, appid).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_store_trailers(title: String, appid: Option<String>) -> Result<Vec<GameTrailer>, String> {
     SteamMetadataFetcher::fetch_store_trailers(&title, appid.as_deref()).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_game_hltb(
     game_id: Option<String>,
@@ -2916,6 +3142,7 @@ async fn get_game_hltb(
     }
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn search_steamgriddb(
     appid: Option<String>,
@@ -2950,6 +3177,7 @@ async fn search_steamgriddb(
     SteamGridDBClient::fetch_assets(&key, game_id, &asset_type, nsfw).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn search_steamgriddb_games(
     title: String,
@@ -2965,11 +3193,13 @@ async fn search_steamgriddb_games(
     SteamGridDBClient::search_games(&key, &title).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_app_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
     state.db.get_app_config()
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn save_app_config(config: AppConfig, state: State<'_, AppState>) -> Result<(), String> {
     state.db.save_app_config(&config)?;
@@ -2977,6 +3207,7 @@ fn save_app_config(config: AppConfig, state: State<'_, AppState>) -> Result<(), 
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn save_steamgriddb_key(key: String, state: State<'_, AppState>) -> Result<(), String> {
     let trimmed = key.trim();
@@ -2986,11 +3217,13 @@ fn save_steamgriddb_key(key: String, state: State<'_, AppState>) -> Result<(), S
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_steamgriddb_key(state: State<'_, AppState>) -> Result<Option<String>, String> {
     state.db.get_setting("steamgriddb_key")
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn save_igdb_keys(client_id: String, client_secret: String, state: State<'_, AppState>) -> Result<(), String> {
     state.db.set_setting("igdb_client_id", client_id.trim())?;
@@ -3000,6 +3233,7 @@ fn save_igdb_keys(client_id: String, client_secret: String, state: State<'_, App
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_igdb_keys(state: State<'_, AppState>) -> Result<(Option<String>, Option<String>), String> {
     let cid = state.db.get_setting("igdb_client_id")?;
@@ -3152,6 +3386,7 @@ pub async fn fetch_metadata_from_source_core(
     }
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn fetch_metadata_from_source(
     title: String,
@@ -3162,6 +3397,7 @@ async fn fetch_metadata_from_source(
     fetch_metadata_from_source_core(&title, &provider, game_id.as_deref(), &state.db).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn apply_custom_artwork(
     game_id: String,
@@ -3284,6 +3520,7 @@ pub async fn sync_all_metadata_core(
     Ok(count)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn sync_all_metadata(
     installed_only: Option<bool>,
@@ -3338,6 +3575,7 @@ pub fn save_game_core(mut game: Game, db: &Database) -> Result<Game, String> {
     Ok(game)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn save_game(game: Game, app_handle: AppHandle, state: State<'_, AppState>) -> Result<Game, String> {
     let saved = save_game_core(game, &state.db)?;
@@ -3346,6 +3584,7 @@ fn save_game(game: Game, app_handle: AppHandle, state: State<'_, AppState>) -> R
     Ok(saved)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn delete_game(app_handle: AppHandle, game_id: String, state: State<'_, AppState>) -> Result<(), String> {
     state.db.delete_game(&game_id)?;
@@ -3354,6 +3593,7 @@ fn delete_game(app_handle: AppHandle, game_id: String, state: State<'_, AppState
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn toggle_favorite(game_id: String, state: State<'_, AppState>) -> Result<bool, String> {
     let res = state.db.toggle_favorite(&game_id)?;
@@ -3361,6 +3601,7 @@ fn toggle_favorite(game_id: String, state: State<'_, AppState>) -> Result<bool, 
     Ok(res)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn set_game_favorite(game_id: String, is_favorite: bool, state: State<'_, AppState>) -> Result<bool, String> {
     let res = state.db.set_favorite(&game_id, is_favorite)?;
@@ -3368,6 +3609,7 @@ fn set_game_favorite(game_id: String, is_favorite: bool, state: State<'_, AppSta
     Ok(res)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn launch_game(
     game_id: String,
@@ -3530,41 +3772,317 @@ pub fn install_game_core(db: &Database, game_id: &str) -> Result<(), String> {
     ))
 }
 
-#[tauri::command]
-fn install_game(game_id: String, state: State<'_, AppState>) -> Result<(), String> {
-    install_game_core(&state.db, &game_id)
+/// Lightweight, local-only check to determine if a specific game has finished installing on disk.
+/// Returns `Some((install_directory, executable_path, size_on_disk, needs_update))` once genuinely playable.
+pub fn check_single_game_install_complete(
+    game: &Game,
+) -> Option<(Option<String>, Option<String>, Option<u64>, bool)> {
+    let src = game.source.to_lowercase();
+
+    if src == "steam" {
+        let appid = game.source_id.as_deref().or_else(|| game.id.strip_prefix("steam_"))?;
+        let (inst_dir, size, needs_update) = SteamScanner::check_app_installed(appid)?;
+        return Some((inst_dir, None, size, needs_update));
+    }
+
+    let match_from_list = |list: Vec<Game>| -> Option<(Option<String>, Option<String>, Option<u64>, bool)> {
+        let found = list.into_iter().find(|cand| {
+            cand.is_installed
+                && (cand.id.eq_ignore_ascii_case(&game.id)
+                    || (game.source_id.is_some()
+                        && cand
+                            .source_id
+                            .as_deref()
+                            .map(|s| s.eq_ignore_ascii_case(game.source_id.as_deref().unwrap_or("")))
+                            .unwrap_or(false)))
+        })?;
+        Some((found.install_directory, found.executable_path, found.size_on_disk, found.needs_update))
+    };
+
+    if src == "epic" {
+        return EpicScanner::scan_installed_games().ok().and_then(match_from_list);
+    }
+    if src.contains("gog") {
+        return GogScanner::scan_installed_games().ok().and_then(match_from_list);
+    }
+    if src.contains("xbox") || src.contains("game pass") || src.contains("microsoft") {
+        return XboxScanner::scan_installed_games().ok().and_then(match_from_list);
+    }
+    if src.contains("ea") || src.contains("origin") {
+        return EaScanner::scan_installed_games().ok().and_then(match_from_list);
+    }
+    if src.contains("battle") || src.contains("bnet") {
+        return BattleNetScanner::scan_installed_games().ok().and_then(match_from_list);
+    }
+    if src.contains("ubisoft") || src.contains("uplay") {
+        return UbisoftScanner::scan_installed_games().ok().and_then(match_from_list);
+    }
+    if src.contains("riot") {
+        return RiotScanner::scan_installed_games().ok().and_then(match_from_list);
+    }
+    if src.contains("amazon") {
+        return AmazonScanner::scan_installed_games().ok().and_then(match_from_list);
+    }
+
+    None
 }
 
+/// Spawns a lightweight, deduplicated background task that watches only the specified game's
+/// local manifest every 5s (up to 2 hours) and flips it to installed as soon as the download completes.
+pub fn spawn_post_install_watcher<F>(db: Arc<Database>, game_id: String, on_updated: F)
+where
+    F: Fn(&Game) + Send + 'static,
+{
+    static ACTIVE_WATCHERS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    let set = ACTIVE_WATCHERS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+    {
+        let mut guard = set.lock().unwrap();
+        if !guard.insert(game_id.clone()) {
+            return;
+        }
+    }
+
+    tokio::spawn(async move {
+        // Poll every 5 seconds for up to 2 hours (1440 checks), zero network calls
+        for _ in 0..1440 {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+
+            let Ok(Some(mut game)) = db.get_game_by_id(&game_id) else {
+                break;
+            };
+            if game.is_installed {
+                break;
+            }
+
+            if let Some((inst_dir, exe_path, size, needs_update)) = check_single_game_install_complete(&game) {
+                game.is_installed = true;
+                game.needs_update = needs_update;
+                if let Some(d) = inst_dir {
+                    if !d.trim().is_empty() {
+                        game.install_directory = Some(d);
+                    }
+                }
+                if let Some(e) = exe_path {
+                    if !e.trim().is_empty() {
+                        game.executable_path = Some(e);
+                    }
+                }
+                if let Some(s) = size {
+                    if s > 0 {
+                        game.size_on_disk = Some(s);
+                    }
+                }
+                game.updated_at = Some(chrono::Utc::now().to_rfc3339());
+                if db.save_game_exact(&game).is_ok() {
+                    eprintln!("[InstallWatcher] Detected completed install for '{}' ({})", game.title, game.id);
+                    on_updated(&game);
+                }
+                break;
+            }
+        }
+
+        if let Some(set) = ACTIVE_WATCHERS.get() {
+            if let Ok(mut guard) = set.lock() {
+                guard.remove(&game_id);
+            }
+        }
+    });
+}
+
+/// Fast, 100% local-only manifest check (Steam/Epic/GOG) that reconciles `is_installed` state
+/// for games installed or uninstalled externally without hitting any network APIs.
+pub fn sync_local_install_status_core<F>(db: &Database, mut on_updated: F) -> Result<usize, String>
+where
+    F: FnMut(&Game),
+{
+    let mut all_games = db.get_all_games()?;
+    let mut changed_count = 0usize;
+
+    // 1. Steam local manifests (only StateFlags == 4)
+    let steam_installed_map: Option<std::collections::HashMap<String, Game>> =
+        SteamScanner::scan_installed_games().ok().map(|list| {
+            list.into_iter()
+                .filter_map(|g| g.source_id.clone().map(|sid| (sid, g)))
+                .collect()
+        });
+
+    // 2. Epic local manifests
+    #[cfg(not(target_os = "android"))]
+    let epic_installed_map: Option<std::collections::HashMap<String, Game>> =
+        if EpicScanner::find_epic_data_dir().is_some() {
+            EpicScanner::scan_installed_games().ok().map(|list| {
+                list.into_iter()
+                    .filter_map(|g| g.source_id.clone().map(|sid| (sid.to_lowercase(), g)))
+                    .collect()
+            })
+        } else {
+            None
+        };
+
+    // 3. GOG local manifests
+    #[cfg(not(target_os = "android"))]
+    let gog_installed_map: Option<std::collections::HashMap<String, Game>> =
+        GogScanner::scan_installed_games().ok().map(|list| {
+            list.into_iter()
+                .filter_map(|g| g.source_id.clone().map(|sid| (sid.to_lowercase(), g)))
+                .collect()
+        });
+
+    // On Android, detect GOG / Epic / Amazon games installed inside DroidDeck / PC runners
+    #[cfg(target_os = "android")]
+    let android_runner_store_games = SteamScanner::scan_android_runner_store_games();
+    #[cfg(target_os = "android")]
+    let epic_installed_map: Option<std::collections::HashMap<String, Game>> = {
+        let map: std::collections::HashMap<String, Game> = android_runner_store_games
+            .iter()
+            .filter(|g| g.source.eq_ignore_ascii_case("Epic"))
+            .filter_map(|g| g.source_id.clone().map(|sid| (sid.to_lowercase(), g.clone())))
+            .collect();
+        Some(map)
+    };
+    #[cfg(target_os = "android")]
+    let gog_installed_map: Option<std::collections::HashMap<String, Game>> = {
+        let map: std::collections::HashMap<String, Game> = android_runner_store_games
+            .iter()
+            .filter(|g| g.source.eq_ignore_ascii_case("GOG"))
+            .filter_map(|g| g.source_id.clone().map(|sid| (sid.to_lowercase(), g.clone())))
+            .collect();
+        Some(map)
+    };
+
+    for game in &mut all_games {
+        let src = game.source.to_lowercase();
+        let matched: Option<Option<&Game>> = if src == "steam" {
+            steam_installed_map.as_ref().map(|map| {
+                let aid = game.source_id.as_deref().or_else(|| game.id.strip_prefix("steam_"));
+                aid.and_then(|id| map.get(id))
+            })
+        } else if src == "epic" {
+            epic_installed_map.as_ref().map(|map| {
+                let aid = game.source_id.as_deref().or_else(|| game.id.strip_prefix("epic_"));
+                aid.and_then(|id| map.get(&id.to_lowercase()))
+            })
+        } else if src.contains("gog") {
+            gog_installed_map.as_ref().map(|map| {
+                let aid = game.source_id.as_deref().or_else(|| game.id.strip_prefix("gog_"));
+                aid.and_then(|id| map.get(&id.to_lowercase()))
+            })
+        } else {
+            None
+        };
+
+        let Some(found_opt) = matched else {
+            continue;
+        };
+
+        match found_opt {
+            Some(scanned) if !game.is_installed => {
+                game.is_installed = true;
+                game.needs_update = scanned.needs_update;
+                if let Some(ref d) = scanned.install_directory {
+                    if !d.trim().is_empty() {
+                        game.install_directory = Some(d.clone());
+                    }
+                }
+                if let Some(ref e) = scanned.executable_path {
+                    if !e.trim().is_empty() {
+                        game.executable_path = Some(e.clone());
+                    }
+                }
+                if let Some(s) = scanned.size_on_disk {
+                    if s > 0 {
+                        game.size_on_disk = Some(s);
+                    }
+                }
+                game.updated_at = Some(chrono::Utc::now().to_rfc3339());
+                if db.save_game_exact(game).is_ok() {
+                    on_updated(game);
+                    changed_count += 1;
+                }
+            }
+            Some(scanned) if game.is_installed => {
+                // Propagate live `needs_update` status changes for already-installed Steam games
+                if src == "steam" {
+                    game.needs_update = scanned.needs_update;
+                    on_updated(game);
+                }
+            }
+            None if game.is_installed => {
+                // Only flip to uninstalled for Steam/Epic (GOG on Linux may be installed via Heroic/custom paths)
+                if src == "steam" || src == "epic" {
+                    game.is_installed = false;
+                    game.needs_update = false;
+                    game.updated_at = Some(chrono::Utc::now().to_rfc3339());
+                    if db.save_game_exact(game).is_ok() {
+                        on_updated(game);
+                        changed_count += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(changed_count)
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+fn install_game(game_id: String, app_handle: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    install_game_core(&state.db, &game_id)?;
+    let handle = app_handle.clone();
+    spawn_post_install_watcher(state.db.clone(), game_id, move |g| {
+        let _ = handle.emit("game-updated", g);
+    });
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+fn sync_local_install_status(app_handle: AppHandle, state: State<'_, AppState>) -> Result<usize, String> {
+    sync_local_install_status_core(&state.db, |g| {
+        let _ = app_handle.emit("game-updated", g);
+    })
+}
+
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_emulator_profiles(state: State<'_, AppState>) -> Result<Vec<EmulatorProfile>, String> {
     state.db.get_emulator_profiles()
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn save_emulator_profile(profile: EmulatorProfile, state: State<'_, AppState>) -> Result<(), String> {
     state.db.save_emulator_profile(&profile)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn delete_emulator_profile(id: String, state: State<'_, AppState>) -> Result<(), String> {
     state.db.delete_emulator_profile(&id)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_configured_consoles(state: State<'_, AppState>) -> Result<Vec<ConfiguredConsole>, String> {
     state.db.get_configured_consoles()
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn save_configured_console(console: ConfiguredConsole, state: State<'_, AppState>) -> Result<(), String> {
     state.db.save_configured_console(&console)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn delete_configured_console(id: String, state: State<'_, AppState>) -> Result<(), String> {
     state.db.delete_configured_console(&id)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn scan_console_roms(
     dir_path: String,
@@ -3620,6 +4138,102 @@ fn apply_igdb_meta(game: &mut Game, meta: metadata::igdb::MetadataComparison) {
     }
 }
 
+/// Preserves a game's existing emulator runner as Play Action #1 (if not already recorded) and
+/// appends a newly scanned alternate emulator/native runner (`conf` + `rom_file_path`) as an
+/// OS-scoped Play Action so both runners share one unified game entry & playtime counter.
+fn attach_alternate_runner_play_action(
+    game: &mut Game,
+    all_consoles: &[ConfiguredConsole],
+    conf: &ConfiguredConsole,
+    rom_file_path: &str,
+) -> bool {
+    let mut changed = false;
+    let current_os = if cfg!(target_os = "android") {
+        "android"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    };
+
+    let existing_emu_label = game
+        .emulator_id
+        .as_deref()
+        .and_then(|eid| all_consoles.iter().find(|c| c.id == eid))
+        .map(|c| c.emulator_name.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Default Emulator".to_string());
+
+    // 1. Seed the original runner as Play Action #1 if not already present
+    if let Some(orig_exe) = game.executable_path.clone() {
+        let already_has_orig = game.play_actions.iter().any(|a| {
+            a.path.trim().eq_ignore_ascii_case(orig_exe.trim())
+                && a.emulator_id == game.emulator_id
+        });
+        if !already_has_orig {
+            let has_primary_for_os = game.play_actions.iter().any(|a| {
+                a.is_primary
+                    && (a.platform.is_none() || a.platform.as_deref() == Some(current_os))
+            });
+            game.play_actions.push(crate::models::GameAction {
+                id: format!("runner_{}", game.emulator_id.as_deref().unwrap_or("default")),
+                name: format!("Play via {}", existing_emu_label),
+                path: orig_exe,
+                arguments: game.launch_arguments.clone(),
+                working_dir: game.install_directory.clone(),
+                is_primary: !has_primary_for_os,
+                platform: Some(current_os.to_string()),
+                emulator_id: game.emulator_id.clone(),
+            });
+            changed = true;
+        }
+    }
+
+    // 2. Append (or update in-place if this console's ROM directory was edited) the runner Play Action
+    if let Some(existing_act) = game
+        .play_actions
+        .iter_mut()
+        .find(|a| a.emulator_id.as_deref() == Some(conf.id.as_str()))
+    {
+        if !existing_act.path.trim().eq_ignore_ascii_case(rom_file_path.trim()) {
+            existing_act.path = rom_file_path.to_string();
+            changed = true;
+        }
+        let new_label = if !conf.emulator_name.trim().is_empty() {
+            format!("Play via {}", conf.emulator_name)
+        } else {
+            format!("Play via {}", conf.name)
+        };
+        if existing_act.name != new_label && existing_act.name.starts_with("Play via ") {
+            existing_act.name = new_label;
+            changed = true;
+        }
+    } else {
+        let new_label = if !conf.emulator_name.trim().is_empty() {
+            conf.emulator_name.clone()
+        } else {
+            conf.name.clone()
+        };
+        game.play_actions.push(crate::models::GameAction {
+            id: format!("runner_{}", conf.id),
+            name: format!("Play via {}", new_label),
+            path: rom_file_path.to_string(),
+            arguments: None,
+            working_dir: None,
+            is_primary: false,
+            platform: Some(current_os.to_string()),
+            emulator_id: Some(conf.id.clone()),
+        });
+        changed = true;
+    }
+
+    if !game.platforms.iter().any(|p| p.eq_ignore_ascii_case(&conf.name)) {
+        game.platforms.push(conf.name.clone());
+        changed = true;
+    }
+    changed
+}
+
 pub async fn scan_and_import_console_roms_core(
     db: &Database,
     console_id: &str,
@@ -3627,6 +4241,7 @@ pub async fn scan_and_import_console_roms_core(
 ) -> Result<u32, String> {
     let conf = db.get_configured_console(console_id)?
         .ok_or_else(|| format!("Console '{}' not found", console_id))?;
+    let all_consoles = db.get_configured_consoles().unwrap_or_default();
 
     let discovered = EmulatorService::scan_console_roms(
         &conf.rom_directory,
@@ -3672,12 +4287,18 @@ pub async fn scan_and_import_console_roms_core(
         };
 
         if let Some(idx) = existing_by_path_idx {
-            // Already in DB with this exact file path; ensure emulator and platform linkage, and enrich metadata if missing
+            // Already in DB with this exact file path; if scanned by a DIFFERENT configured console/runner
+            // (e.g., both Eden and Peanuts Native pointing at the same Switch folder), attach it as a Play Action!
             let game = &mut existing_games[idx];
             let mut modified = false;
             if game.emulator_id.is_none() {
                 game.emulator_id = Some(conf.id.clone());
                 modified = true;
+            } else if game.emulator_id.as_deref() != Some(conf.id.as_str()) {
+                if attach_alternate_runner_play_action(game, &all_consoles, &conf, &rom.file_path) {
+                    modified = true;
+                    added_count += 1;
+                }
             }
             if !game.platforms.iter().any(|p| p.eq_ignore_ascii_case(&conf.name)) {
                 game.platforms.push(conf.name.clone());
@@ -3705,20 +4326,47 @@ pub async fn scan_and_import_console_roms_core(
                 on_update(game);
             }
         } else if let Some(idx) = existing_by_title_idx {
-            // Merging local ROM into existing matching title (e.g. from Playnite backup or RetroAchievements cloud sync)
-            let incoming_rom = Game {
-                id: String::new(),
-                title: rom.clean_title.clone(),
-                source: "Emulation".to_string(),
-                executable_path: Some(rom.file_path.clone()),
-                emulator_id: Some(conf.id.clone()),
-                platforms: vec![conf.name.clone()],
-                is_installed: true,
-                size_on_disk: Some(rom.file_size_bytes),
-                cover_image: rom.local_cover_path.clone(),
-                ..Default::default()
+            let existing_game = &existing_games[idx];
+            let has_different_installed_runner = existing_game.is_installed
+                && existing_game
+                    .executable_path
+                    .as_deref()
+                    .map(|p| !p.trim().is_empty())
+                    .unwrap_or(false)
+                && existing_game.emulator_id.as_deref() != Some(conf.id.as_str());
+
+            let mut merged = if has_different_installed_runner {
+                let mut g = existing_game.clone();
+                attach_alternate_runner_play_action(&mut g, &all_consoles, &conf, &rom.file_path);
+                g
+            } else {
+                // Merging local ROM into existing matching title (e.g. from Playnite backup or RetroAchievements cloud sync)
+                let incoming_rom = Game {
+                    id: String::new(),
+                    title: rom.clean_title.clone(),
+                    source: "Emulation".to_string(),
+                    executable_path: Some(rom.file_path.clone()),
+                    emulator_id: Some(conf.id.clone()),
+                    platforms: vec![conf.name.clone()],
+                    is_installed: true,
+                    size_on_disk: Some(rom.file_size_bytes),
+                    cover_image: rom.local_cover_path.clone(),
+                    ..Default::default()
+                };
+                let mut merged_primary = merge_incoming_into_existing_game(existing_game, &incoming_rom);
+                // If this primary console also has a recorded Play Action, keep its path & label in sync
+                for act in &mut merged_primary.play_actions {
+                    if act.emulator_id.as_deref() == Some(conf.id.as_str()) {
+                        if !act.path.trim().eq_ignore_ascii_case(rom.file_path.trim()) {
+                            act.path = rom.file_path.clone();
+                        }
+                        if !conf.emulator_name.trim().is_empty() && act.name.starts_with("Play via ") {
+                            act.name = format!("Play via {}", conf.emulator_name);
+                        }
+                    }
+                }
+                merged_primary
             };
-            let mut merged = merge_incoming_into_existing_game(&existing_games[idx], &incoming_rom);
 
             if let Some((ref cid, ref csec)) = igdb_creds {
                 if merged.description.is_none() || merged.cover_image.is_none() || merged.background_image.is_none() {
@@ -3785,6 +4433,7 @@ pub async fn scan_and_import_console_roms_core(
     Ok(added_count)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn scan_and_import_console_roms(
     console_id: String,
@@ -3797,16 +4446,19 @@ async fn scan_and_import_console_roms(
     }).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_community_systems() -> Result<Option<String>, String> {
     Ok(EmulatorService::read_community_systems())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn save_community_systems(content: String) -> Result<(), String> {
     EmulatorService::write_community_systems(&content)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn open_systems_folder() -> Result<(), String> {
     let p = EmulatorService::get_community_systems_path();
@@ -3815,27 +4467,32 @@ fn open_systems_folder() -> Result<(), String> {
     open_in_explorer(target.to_string_lossy().to_string())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn scan_retroarch_cores(retroarch_path: String) -> Result<Vec<String>, String> {
     Ok(EmulatorService::scan_retroarch_cores(&retroarch_path))
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn list_installed_linux_emulators() -> Result<Vec<models::InstalledEmulatorApp>, String> {
     Ok(EmulatorService::list_installed_linux_emulators())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn resolve_linux_emulator_target(path: String) -> Result<models::ResolvedEmulatorTarget, String> {
     Ok(EmulatorService::resolve_emulator_target(&path))
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn scan_rom_directory(dir_path: String, state: State<'_, AppState>) -> Result<Vec<DiscoveredRom>, String> {
     let configured = state.db.get_emulator_profiles().unwrap_or_default();
     EmulatorService::scan_rom_directory(&dir_path, &configured)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn set_game_hidden(
     id: String,
@@ -3854,6 +4511,7 @@ fn set_game_hidden(
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn stop_game(game_id: String, app_handle: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     GameLauncher::stop_game(
@@ -3863,12 +4521,14 @@ fn stop_game(game_id: String, app_handle: AppHandle, state: State<'_, AppState>)
     )
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_running_games(app_handle: AppHandle, state: State<'_, AppState>) -> Result<Vec<String>, String> {
     let sink = crate::launcher::LauncherEventSink::Tauri(app_handle);
     Ok(GameLauncher::get_running_games(Some(&sink), Some(&state.db)))
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_available_runners(state: State<'_, AppState>) -> Result<Vec<crate::launcher::RunnerInfo>, String> {
     let cfg = state.db.get_app_config().unwrap_or_default();
@@ -4006,7 +4666,17 @@ pub async fn check_for_app_updates_core() -> Result<UpdateCheckResult, String> {
                                     0
                                 }
                             }
-                            #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+                            #[cfg(target_os = "android")]
+                            {
+                                if lower_name.ends_with(".apk") && lower_name.contains("arm64") {
+                                    100
+                                } else if lower_name.ends_with(".apk") {
+                                    80
+                                } else {
+                                    0
+                                }
+                            }
+                            #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
                             {
                                 if lower_name.ends_with(".zip") { 50 } else { 0 }
                             }
@@ -4047,11 +4717,13 @@ pub async fn check_for_app_updates_core() -> Result<UpdateCheckResult, String> {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn check_for_app_updates() -> Result<UpdateCheckResult, String> {
     check_for_app_updates_core().await
@@ -4176,6 +4848,7 @@ pub async fn download_app_update_core(
     Ok(dest_path.to_string_lossy().to_string())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn download_app_update(
     download_url: String,
@@ -4247,6 +4920,7 @@ pub fn apply_update_and_restart_core(installer_path: &str) -> Result<(), String>
     }
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn apply_update_and_restart(
     installer_path: String,
@@ -4255,6 +4929,7 @@ async fn apply_update_and_restart(
     apply_update_and_restart_core(&installer_path)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn select_file(filter: Option<String>) -> Result<Option<String>, String> {
     let mut dialog = rfd::AsyncFileDialog::new().set_title("Select File");
@@ -4282,6 +4957,7 @@ async fn select_file(filter: Option<String>) -> Result<Option<String>, String> {
     Ok(handle.map(|h| h.path().to_string_lossy().to_string()))
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn select_directory() -> Result<Option<String>, String> {
     let handle = rfd::AsyncFileDialog::new()
@@ -4291,6 +4967,7 @@ async fn select_directory() -> Result<Option<String>, String> {
     Ok(handle.map(|h| h.path().to_string_lossy().to_string()))
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn select_multiple_files(filter: Option<String>) -> Result<Vec<String>, String> {
     let mut dialog = rfd::AsyncFileDialog::new().set_title("Select Files");
@@ -4318,11 +4995,13 @@ async fn select_multiple_files(filter: Option<String>) -> Result<Vec<String>, St
     Ok(handles.into_iter().map(|h| h.path().to_string_lossy().to_string()).collect())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn auto_detect_playnite_backups() -> Result<Vec<String>, String> {
     Ok(scanner::playnite::PlayniteScanner::auto_detect_backups())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_playnite_backup_summary(zip_path: String) -> Result<scanner::playnite::PlayniteBackupSummary, String> {
     scanner::playnite::PlayniteScanner::scan_playnite_backup_summary(&zip_path)
@@ -4334,9 +5013,7 @@ pub fn import_playnite_backup_core(
     app_handle: Option<&AppHandle>,
     mut on_game_updated: impl FnMut(&Game),
 ) -> Result<scanner::playnite::PlayniteImportResult, String> {
-    let dest_artwork = dirs::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("OpenPlay")
+    let dest_artwork = crate::paths::app_data_dir()
         .join("artwork")
         .join("playnite");
 
@@ -4488,6 +5165,7 @@ pub fn import_playnite_backup_core(
     })
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn import_playnite_backup(
     options: scanner::playnite::PlayniteImportOptions,
@@ -4499,6 +5177,7 @@ async fn import_playnite_backup(
     })
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn open_in_explorer(path: String) -> Result<(), String> {
     let p = std::path::Path::new(&path);
@@ -4529,16 +5208,19 @@ fn open_in_explorer(path: String) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn scan_local_executable(path: String) -> Result<Game, String> {
     scanner::local::LocalScanner::scan_executable(&path)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn scan_local_folder(path: String) -> Result<Vec<Game>, String> {
     scanner::local::LocalScanner::scan_folder(&path)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn scan_installed_linux_apps() -> Result<Vec<Game>, String> {
     scanner::local::LocalScanner::scan_installed_desktop_apps()
@@ -4572,6 +5254,7 @@ pub fn add_local_games_core(
     Ok(count)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn add_local_games(
     games: Vec<Game>,
@@ -4583,6 +5266,7 @@ fn add_local_games(
     })
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_game_achievements(
     game_id: String,
@@ -4600,6 +5284,7 @@ pub struct FullRefreshProgress {
     pub game_title: Option<String>,
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn full_refresh_library(
     app_handle: AppHandle,
@@ -4970,7 +5655,7 @@ pub async fn sync_game_achievements_core(
                 }
             }
         }
-    } else if source_lower == "retroachievements" || source_lower.contains("retro") {
+    } else if source_lower == "retroachievements" || source_lower.contains("retro") || game.id.starts_with("ra_") {
         let (username, api_key) = {
             let cfg = db.get_app_config()?;
             let u = cfg.retroachievements_username.as_deref().unwrap_or("").trim().to_string();
@@ -5012,6 +5697,7 @@ pub async fn sync_game_achievements_core(
     db.get_game_achievements(game_id)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn sync_game_achievements(
     game_id: String,
@@ -5026,6 +5712,7 @@ async fn sync_game_achievements(
     res
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_game_achievement_summary(
     game_id: String,
@@ -5039,6 +5726,7 @@ async fn get_game_achievement_summary(
     state.db.get_game_achievement_summary(&game)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_hunter_profile(state: State<'_, AppState>) -> Result<HunterProfile, String> {
     let all = state.db.get_all_games_summary()?;
@@ -5209,6 +5897,7 @@ pub async fn sync_all_achievements_core(
     db.get_hunter_profile(&updated_all)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn sync_all_achievements(
     app_handle: AppHandle,
@@ -5269,7 +5958,7 @@ async fn sync_retroachievements_core(
                 Game {
                     id: format!("ra_{}", prog.game_id),
                     title: detail.title.clone(),
-                    source: "RetroAchievements".to_string(),
+                    source: "Emulation".to_string(),
                     source_id: Some(game_id_str.clone()),
                     platforms: detail.console_name.as_ref().map(|c| vec![c.clone()]).unwrap_or_else(|| vec!["Retro".to_string()]),
                     is_installed: false,
@@ -5280,16 +5969,18 @@ async fn sync_retroachievements_core(
             )
         };
 
+        if game.source.eq_ignore_ascii_case("RetroAchievements") {
+            game.source = "Emulation".to_string();
+        }
         if game.source_id.is_none() {
             game.source_id = Some(game_id_str.clone());
         }
 
         if let Some(ref console) = detail.console_name {
             if !game.platforms.iter().any(|p| p.eq_ignore_ascii_case(console)) {
-                game.platforms.push(console.clone());
+                game.platforms.insert(0, console.clone());
             }
-        }
-        if !game.platforms.iter().any(|p| p.eq_ignore_ascii_case("Retro")) {
+        } else if game.platforms.is_empty() {
             game.platforms.push("Retro".to_string());
         }
 
@@ -5382,6 +6073,7 @@ pub async fn sync_retroachievements_core_wrapper(
     db.get_hunter_profile(&updated_all)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn sync_retroachievements(
     app_handle: AppHandle,
@@ -5667,7 +6359,7 @@ pub async fn refresh_game_live_data_core(
                 }
             }
         }
-    } else if source_lower == "retroachievements" || source_lower.contains("retro") {
+    } else if source_lower == "retroachievements" || source_lower.contains("retro") || game.id.starts_with("ra_") {
         let (username, api_key) = {
             let cfg = db.get_app_config()?;
             let u = cfg.retroachievements_username.as_deref().unwrap_or("").trim().to_string();
@@ -5718,20 +6410,15 @@ pub async fn refresh_game_live_data_core(
         game.completion_status = Some("Auto".to_string());
     }
 
-    // 4. Refresh Size on Disk if missing or unmeasured
-    if game.size_on_disk.is_none() || game.size_on_disk == Some(0) {
-        if let Some(ref inst_dir) = game.install_directory {
-            let p = std::path::Path::new(inst_dir);
-            if p.is_dir() {
-                game.size_on_disk = scanner::playnite::PlayniteScanner::compute_folder_size(p);
-            }
-        }
-        if game.size_on_disk.is_none() {
-            if let Some(ref exe) = game.executable_path {
-                let p = std::path::Path::new(exe);
-                if p.is_file() {
-                    game.size_on_disk = std::fs::metadata(p).map(|m| m.len()).ok();
-                }
+    // 4. Refresh Size on Disk from dedicated installation directory (or if unmeasured / exe-only)
+    if game.is_installed {
+        let inst_dir = game.install_directory.as_deref().map(std::path::Path::new);
+        let exe_path = game.executable_path.as_deref().map(std::path::Path::new);
+        if let Some(computed) =
+            scanner::local::LocalScanner::resolve_game_install_size(inst_dir, exe_path)
+        {
+            if computed > 0 {
+                game.size_on_disk = Some(computed);
             }
         }
     }
@@ -5746,6 +6433,7 @@ pub async fn refresh_game_live_data_core(
     Ok(game)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn refresh_game_live_data(
     game_id: String,
@@ -5873,6 +6561,7 @@ pub async fn sync_live_playtimes_core(
     Ok(updated_count)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn sync_live_playtimes(
     app_handle: AppHandle,
@@ -6057,6 +6746,7 @@ pub async fn warmup_active_achievements_core(
     Ok(indexed)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn warmup_active_achievements(
     app_handle: AppHandle,
@@ -6142,6 +6832,7 @@ pub fn optimize_animated_artwork_core(
     Ok(upgraded_games)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn optimize_animated_artwork(
     app_handle: AppHandle,
@@ -6153,16 +6844,19 @@ async fn optimize_animated_artwork(
     })
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_autostart_status() -> Result<bool, String> {
     Ok(AutostartManager::is_enabled())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn set_autostart(enabled: bool) -> Result<(), String> {
     AutostartManager::set_enabled(enabled)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn enrich_missing_scores(
     app_handle: AppHandle,
@@ -6200,6 +6894,7 @@ async fn enrich_missing_scores(
 // CONNECTED LIBRARIES & BACKUPS (PHASE 1 & 2)
 // ==========================================
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_connected_libraries(state: State<'_, AppState>) -> Result<Vec<ConnectedLibraryItem>, String> {
     let mut items = Vec::new();
@@ -6295,6 +6990,7 @@ async fn get_connected_libraries(state: State<'_, AppState>) -> Result<Vec<Conne
     Ok(items)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn create_database_backup(
     backup_name: Option<String>,
@@ -6304,11 +7000,13 @@ async fn create_database_backup(
     state.db.create_backup(backup_name, is_automatic.unwrap_or(false))
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn list_database_backups(state: State<'_, AppState>) -> Result<Vec<BackupInfo>, String> {
     state.db.list_backups()
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn restore_database_backup(
     filename: String,
@@ -6320,6 +7018,7 @@ fn restore_database_backup(
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn delete_database_backup(filename: String, state: State<'_, AppState>) -> Result<(), String> {
     state.db.delete_backup(&filename)
@@ -6400,6 +7099,7 @@ pub async fn export_portable_backup_core(
     Ok(target_path.to_string())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn export_portable_backup(
     target_path: String,
@@ -6426,10 +7126,7 @@ pub async fn import_portable_backup_core(
     let imported_games: Vec<Game> = serde_json::from_reader(games_entry)
         .map_err(|e| format!("Failed to parse games from backup: {}", e))?;
 
-    let artwork_dest = dirs::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("OpenPlay")
-        .join("artwork");
+    let artwork_dest = crate::paths::app_data_dir().join("artwork");
     let _ = std::fs::create_dir_all(&artwork_dest);
 
     for i in 0..archive.len() {
@@ -6532,6 +7229,7 @@ pub async fn import_portable_backup_core(
     })
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn import_portable_backup(
     file_path: String,
@@ -6544,6 +7242,7 @@ async fn import_portable_backup(
     }).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_cloud_sync_status(state: State<'_, AppState>) -> Result<CloudSyncStatus, String> {
     let db = state.db.clone();
@@ -6552,6 +7251,7 @@ async fn get_cloud_sync_status(state: State<'_, AppState>) -> Result<CloudSyncSt
         .map_err(|e| e.to_string())?
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn configure_cloud_sync(
     folder_path: Option<String>,
@@ -6598,6 +7298,7 @@ async fn configure_cloud_sync(
     .map_err(|e| e.to_string())?
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn set_sync_device_name(name: String, state: State<'_, AppState>) -> Result<(), String> {
     let db = state.db.clone();
@@ -6610,6 +7311,7 @@ async fn set_sync_device_name(name: String, state: State<'_, AppState>) -> Resul
     .map_err(|e| e.to_string())?
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_sync_peer_devices(state: State<'_, AppState>) -> Result<Vec<PeerDeviceInfo>, String> {
     let db = state.db.clone();
@@ -6627,6 +7329,7 @@ async fn get_sync_peer_devices(state: State<'_, AppState>) -> Result<Vec<PeerDev
     .map_err(|e| e.to_string())?
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn trigger_cloud_sync(
     app_handle: AppHandle,
@@ -6658,6 +7361,7 @@ async fn trigger_cloud_sync(
 // Save Location & Cloud Save Versioning Commands
 // -------------------------------------------------------------
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_game_save_state(
     game_id: String,
@@ -6668,6 +7372,7 @@ async fn get_game_save_state(
     saves::get_game_save_state(&db, &game_id, force_refresh_detection.unwrap_or(false)).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn save_custom_save_paths(
     game_id: String,
@@ -6679,6 +7384,7 @@ async fn save_custom_save_paths(
     saves::save_custom_save_paths(&db, &game_id, save_paths, config_paths).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn set_game_cloud_save_settings(
     game_id: String,
@@ -6695,6 +7401,7 @@ async fn set_game_cloud_save_settings(
     Ok(res)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn force_push_cloud_save(
     game_id: String,
@@ -6711,6 +7418,7 @@ async fn force_push_cloud_save(
     Ok(res)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn restore_cloud_save_snapshot(
     game_id: String,
@@ -6724,6 +7432,7 @@ async fn restore_cloud_save_snapshot(
     Ok(res)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn delete_cloud_save_snapshot(
     game_id: String,
@@ -6734,6 +7443,7 @@ async fn delete_cloud_save_snapshot(
     saves::delete_cloud_save_snapshot(&db, &game_id, &snapshot_id).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn restore_local_safety_backup(
     game_id: String,
@@ -6747,6 +7457,7 @@ async fn restore_local_safety_backup(
     Ok(res)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn check_pre_launch_cloud_save(
     game_id: String,
@@ -6756,6 +7467,7 @@ async fn check_pre_launch_cloud_save(
     saves::check_pre_launch_cloud_save(&db, &game_id).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_cloud_saves_overview(state: State<'_, AppState>) -> Result<CloudSavesOverview, String> {
     let db = state.db.clone();
@@ -6768,11 +7480,13 @@ async fn get_cloud_saves_overview(state: State<'_, AppState>) -> Result<CloudSav
 // Themes Management Commands
 // -------------------------------------------------------------
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_installed_themes(state: State<'_, AppState>) -> Result<Vec<themes::ThemeInfo>, String> {
     themes::list_themes(&state.db)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn import_theme_zip(zip_path: String, state: State<'_, AppState>) -> Result<themes::ThemeInfo, String> {
     let info = themes::import_theme_zip(&state.db, &zip_path)?;
@@ -6780,6 +7494,7 @@ fn import_theme_zip(zip_path: String, state: State<'_, AppState>) -> Result<them
     Ok(info)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn delete_theme(theme_id: String, state: State<'_, AppState>) -> Result<(), String> {
     themes::delete_theme(&state.db, &theme_id)?;
@@ -6787,11 +7502,13 @@ fn delete_theme(theme_id: String, state: State<'_, AppState>) -> Result<(), Stri
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_active_theme_id(state: State<'_, AppState>) -> Result<String, String> {
     Ok(themes::get_active_theme_id(&state.db))
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn set_active_theme(theme_id: String, state: State<'_, AppState>) -> Result<(), String> {
     themes::set_active_theme(&state.db, &theme_id)?;
@@ -6799,11 +7516,13 @@ fn set_active_theme(theme_id: String, state: State<'_, AppState>) -> Result<(), 
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_active_console_theme_id(state: State<'_, AppState>) -> Result<String, String> {
     Ok(themes::get_active_console_theme_id(&state.db))
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn set_active_console_theme(theme_id: String, state: State<'_, AppState>) -> Result<(), String> {
     themes::set_active_console_theme(&state.db, &theme_id)?;
@@ -6896,16 +7615,19 @@ pub fn execute_system_power_action(action: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn system_power_action(action: String) -> Result<(), String> {
     execute_system_power_action(&action)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_theme_config(theme_id: String, state: State<'_, AppState>) -> Result<std::collections::HashMap<String, serde_json::Value>, String> {
     themes::get_theme_config(&state.db, &theme_id)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn save_theme_config(theme_id: String, config_json: String, state: State<'_, AppState>) -> Result<(), String> {
     themes::save_theme_config(&state.db, &theme_id, &config_json)?;
@@ -6913,11 +7635,13 @@ fn save_theme_config(theme_id: String, config_json: String, state: State<'_, App
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_theme_css(theme_id: String) -> Result<String, String> {
     themes::get_theme_css(&theme_id)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn open_themes_folder() -> Result<(), String> {
     let dir = themes::get_themes_dir();
@@ -6943,11 +7667,13 @@ fn open_themes_folder() -> Result<(), String> {
 // Plugins Management Commands
 // -------------------------------------------------------------
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn get_installed_plugins(state: State<'_, AppState>) -> Result<Vec<plugins::PluginInfo>, String> {
     plugins::list_plugins(&state.db)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn import_plugin_zip(zip_path: String, state: State<'_, AppState>) -> Result<plugins::PluginInfo, String> {
     let info = plugins::import_plugin_zip(&state.db, &zip_path)?;
@@ -6955,6 +7681,7 @@ fn import_plugin_zip(zip_path: String, state: State<'_, AppState>) -> Result<plu
     Ok(info)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn delete_plugin(plugin_id: String, state: State<'_, AppState>) -> Result<(), String> {
     plugins::delete_plugin(&state.db, &plugin_id)?;
@@ -6962,6 +7689,7 @@ fn delete_plugin(plugin_id: String, state: State<'_, AppState>) -> Result<(), St
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn toggle_plugin(plugin_id: String, enabled: bool, state: State<'_, AppState>) -> Result<(), String> {
     plugins::toggle_plugin(&state.db, &plugin_id, enabled)?;
@@ -6969,11 +7697,13 @@ fn toggle_plugin(plugin_id: String, enabled: bool, state: State<'_, AppState>) -
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_plugin_config(plugin_id: String, state: State<'_, AppState>) -> Result<std::collections::HashMap<String, serde_json::Value>, String> {
     plugins::get_plugin_config(&state.db, &plugin_id)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn save_plugin_config(plugin_id: String, config_json: String, state: State<'_, AppState>) -> Result<(), String> {
     plugins::save_plugin_config(&state.db, &plugin_id, &config_json)?;
@@ -6981,6 +7711,7 @@ fn save_plugin_config(plugin_id: String, config_json: String, state: State<'_, A
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_plugin_launch_context(
     plugin_id: String,
@@ -6991,6 +7722,7 @@ fn get_plugin_launch_context(
     GameLauncher::resolve_game_launch_context(&state.db, &game_id)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn launch_game_via_plugin(
     plugin_id: String,
@@ -7014,6 +7746,7 @@ fn launch_game_via_plugin(
     )
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn run_plugin_command(
     plugin_id: String,
@@ -7039,6 +7772,7 @@ async fn run_plugin_command(
     .map_err(|e| format!("Plugin command task failed: {}", e))?
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn open_plugins_folder() -> Result<(), String> {
     let dir = plugins::get_plugins_dir();
@@ -7060,11 +7794,13 @@ fn open_plugins_folder() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_filesystem_roots() -> Result<Vec<FsRootEntry>, String> {
     gamepad::get_filesystem_roots_core()
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn list_directory_entries(
     path: Option<String>,
@@ -7075,6 +7811,7 @@ fn list_directory_entries(
     gamepad::list_directory_entries_core(path, include_files, filter, show_hidden.unwrap_or(false))
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn get_native_gamepad_state(state: State<'_, AppState>) -> Result<NativeGamepadSnapshot, String> {
     state
@@ -7084,6 +7821,7 @@ fn get_native_gamepad_state(state: State<'_, AppState>) -> Result<NativeGamepadS
         .map_err(|e| e.to_string())
 }
 
+#[cfg(not(target_os = "android"))]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "linux")]
@@ -7323,6 +8061,7 @@ pub fn run() {
             set_game_favorite,
             launch_game,
             install_game,
+            sync_local_install_status,
             stop_game,
             get_running_games,
             get_available_runners,
@@ -7824,5 +8563,108 @@ mod tests {
         assert_eq!(page3.next_offset, 5);
 
         let _ = std::fs::remove_file(&temp_db_path);
+    }
+
+    #[test]
+    fn test_rom_scanner_never_hijacks_xbox_game_and_db_repairs_legacy_split() {
+        let xbox_banjo = Game {
+            id: "xbox_1480657237".to_string(),
+            title: "Banjo-Tooie".to_string(),
+            source: "Xbox".to_string(),
+            source_id: Some("1480657237".to_string()),
+            platforms: vec!["PC (Windows)".to_string()],
+            is_installed: false,
+            playtime_seconds: 1200,
+            ..Default::default()
+        };
+        let ra_kazooie = Game {
+            id: "ra_10210".to_string(),
+            title: "Banjo-Kazooie".to_string(),
+            source: "Emulation".to_string(),
+            source_id: Some("10210".to_string()),
+            platforms: vec!["Nintendo 64".to_string(), "Retro".to_string()],
+            is_installed: false,
+            ..Default::default()
+        };
+
+        let existing = vec![xbox_banjo.clone(), ra_kazooie.clone()];
+
+        // 1. Incoming N64 ROM for Banjo-Tooie MUST NOT match the Xbox entry
+        let incoming_tooie = Game {
+            id: String::new(),
+            title: "Banjo-Tooie".to_string(),
+            source: "Emulation".to_string(),
+            executable_path: Some("/roms/n64/Banjo-Tooie (USA).n64".to_string()),
+            emulator_id: Some("console_n64_1".to_string()),
+            platforms: vec!["Nintendo 64".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(find_matching_existing_game_idx(&existing, &incoming_tooie), None);
+
+        // 2. Incoming N64 ROM for Banjo-Kazooie MUST STILL match existing N64 Emulation/RA entry
+        let incoming_kazooie = Game {
+            id: String::new(),
+            title: "Banjo-Kazooie".to_string(),
+            source: "Emulation".to_string(),
+            executable_path: Some("/roms/n64/Banjo-Kazooie (USA).n64".to_string()),
+            emulator_id: Some("console_n64_1".to_string()),
+            platforms: vec!["Nintendo 64".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(find_matching_existing_game_idx(&existing, &incoming_kazooie), Some(1));
+
+        // 3. Startup DB repair splits a legacy hijacked Xbox+N64 row cleanly into Xbox + Emulation
+        let temp_db_path = std::env::temp_dir().join(format!("openplay_test_emu_repair_{}.db", uuid::Uuid::new_v4()));
+        {
+            let db = Database::new_at_path(&temp_db_path).expect("init temp db");
+            let mut hijacked = xbox_banjo.clone();
+            hijacked.executable_path = Some("/roms/n64/Banjo-Tooie (USA).n64".to_string());
+            hijacked.emulator_id = Some("console_n64_1".to_string());
+            hijacked.is_installed = true;
+            hijacked.platforms = vec!["PC (Windows)".to_string(), "Nintendo 64".to_string()];
+            db.save_game_exact(&hijacked).expect("seed hijacked row");
+        }
+        let db = Database::new_at_path(&temp_db_path).expect("reopen temp db to trigger repair");
+        let xbox_row = db.get_game_by_id("xbox_1480657237").unwrap().unwrap();
+        assert_eq!(xbox_row.source, "Xbox");
+        assert!(!xbox_row.is_installed);
+        assert!(xbox_row.emulator_id.is_none());
+        assert!(xbox_row.executable_path.is_none());
+        assert_eq!(xbox_row.playtime_seconds, 1200);
+        assert_eq!(xbox_row.platforms, vec!["PC (Windows)".to_string()]);
+
+        let emu_row = db.get_game_by_id("rom_emu_xbox_1480657237").unwrap().unwrap();
+        assert_eq!(emu_row.source, "Emulation");
+        assert!(emu_row.is_installed);
+        assert_eq!(emu_row.emulator_id.as_deref(), Some("console_n64_1"));
+        assert_eq!(emu_row.executable_path.as_deref(), Some("/roms/n64/Banjo-Tooie (USA).n64"));
+        assert_eq!(emu_row.platforms, vec!["Nintendo 64".to_string()]);
+        assert_eq!(emu_row.playtime_seconds, 0);
+
+        let _ = std::fs::remove_file(&temp_db_path);
+    }
+
+    #[test]
+    fn test_switch2_platform_distinct_from_switch1_and_nup_base_not_skipped() {
+        // 1. Switch 1 and Switch 2 versions of the same title must remain distinct
+        let sw1 = Game {
+            id: "rom_sw1_zelda".to_string(),
+            title: "The Legend of Zelda: Ocarina of Time".to_string(),
+            source: "Emulation".to_string(),
+            platforms: vec!["Nintendo Switch".to_string()],
+            emulator_id: Some("console_switch_1".to_string()),
+            is_installed: true,
+            ..Default::default()
+        };
+        let incoming_sw2 = Game {
+            id: String::new(),
+            title: "The Legend of Zelda: Ocarina of Time".to_string(),
+            source: "Emulation".to_string(),
+            platforms: vec!["Nintendo Switch 2".to_string()],
+            emulator_id: Some("console_switch2_1".to_string()),
+            executable_path: Some("/roms/switch2/The Legend of Zelda - Ocarina of Time [0400486024DEC000][v131072].nup".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(find_matching_existing_game_idx(&[sw1], &incoming_sw2), None);
     }
 }

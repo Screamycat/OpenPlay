@@ -52,14 +52,32 @@ export function applyTheme(theme: ThemeInfo, forcedMode?: ThemeMode): void {
             ? theme.config_values[setting.id]
             : setting.default;
 
+        const hexToRgbTuple = (hex: string): string | null => {
+          const cleaned = hex.trim().replace(/^#/, "");
+          const full =
+            cleaned.length === 3
+              ? cleaned
+                  .split("")
+                  .map((c) => c + c)
+                  .join("")
+              : cleaned;
+          if (!/^[0-9a-fA-F]{6}$/.test(full)) return null;
+          return `${parseInt(full.slice(0, 2), 16)}, ${parseInt(full.slice(2, 4), 16)}, ${parseInt(full.slice(4, 6), 16)}`;
+        };
+
         if (setting.id === "accent_color" && typeof val === "string") {
           cssVars.push(`  --app-accent-color: ${val};`);
+          const rgb = hexToRgbTuple(val);
+          if (rgb) cssVars.push(`  --app-accent-rgb: ${rgb};`);
           cssVars.push(`  --accent: ${val};`);
           cssVars.push(`  --console-accent: ${val};`);
         } else if (setting.id === "panel_tint" && typeof val === "string") {
           cssVars.push(`  --app-panel-tint: ${val};`);
+          const rgb = hexToRgbTuple(val);
+          if (rgb) cssVars.push(`  --app-panel-tint-rgb: ${rgb};`);
         } else if (setting.id === "modal_backdrop_opacity" && typeof val === "number") {
           cssVars.push(`  --modal-backdrop-opacity: ${Math.round(val * 100)}%;`);
+          cssVars.push(`  --modal-backdrop-alpha: ${val};`);
         } else if (setting.id === "modal_backdrop_blur" && typeof val === "number") {
           cssVars.push(`  --modal-backdrop-blur: ${val}px;`);
         } else if (setting.id === "background_blur" && typeof val === "number") {

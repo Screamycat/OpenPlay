@@ -30,10 +30,10 @@
       "id": "background_dim",
       "label": "Hero Backdrop Dimming",
       "type": "number",
-      "min": 0.15,
+      "min": 0.05,
       "max": 0.85,
       "step": 0.05,
-      "default": 0.45,
+      "default": 0.22,
       "category": "Aesthetics & Colors",
       "description": "Darkness vignette overlaid on full-bleed hero backgrounds for crisp text readability."
     },
@@ -43,10 +43,10 @@
       "type": "number",
       "min": 0,
       "max": 32,
-      "step": 2,
-      "default": 0,
+      "step": 1,
+      "default": 2,
       "category": "Aesthetics & Colors",
-      "description": "Optional blur applied to hero backgrounds on the Console Home screen (0px keeps sharp cinematic art)."
+      "description": "Soft blur applied to hero backgrounds on the Console Home screen (0px keeps razor-sharp cinematic art)."
     },
     {
       "id": "default_home_view",

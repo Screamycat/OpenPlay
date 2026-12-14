@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { CloudSyncStatus, PeerDeviceInfo, SyncSummary } from "../../types/cloud_sync";
+import { isAndroidPlatform } from "../../utils/ipc";
+import { CloudSyncProvider, CloudSyncStatus, PeerDeviceInfo, SyncSummary } from "../../types/cloud_sync";
 import { CloudSavesOverview } from "../../types/saves";
 import { AppConfig } from "../../types/config";
 import { formatFileSize } from "../../utils/image";
@@ -17,6 +18,8 @@ import {
   HardDrive,
   Info,
   Sliders,
+  LogIn,
+  LogOut,
 } from "lucide-react";
 
 interface CloudSyncSettingsCardProps {
@@ -38,8 +41,15 @@ export const CloudSyncSettingsCard: React.FC<CloudSyncSettingsCardProps> = ({
   );
   const [isLoading, setIsLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<{
+    phase: string;
+    done: number;
+    total: number;
+  } | null>(null);
+  const [isSigningInGDrive, setIsSigningInGDrive] = useState(false);
   const [deviceName, setDeviceName] = useState("");
   const [isSavingName, setIsSavingName] = useState(false);
+  const activeProvider: CloudSyncProvider = status?.provider === "gdrive" ? "gdrive" : "folder";
   const [feedback, setFeedback] = useState<{
     type: "success" | "error" | "info";
     text: string;
@@ -88,11 +98,123 @@ export const CloudSyncSettingsCard: React.FC<CloudSyncSettingsCardProps> = ({
     const unlistenSave = listen("save-backup-completed", () => {
       loadStatusAndPeers();
     });
+    const unlistenGDriveOk = listen<{ email?: string }>("gdrive-auth-completed", (ev) => {
+      setIsSigningInGDrive(false);
+      loadStatusAndPeers();
+      setFeedback({
+        type: "success",
+        text: `Signed in to Google Drive${ev.payload?.email ? ` as ${ev.payload.email}` : ""}. Click Sync Now to run your first sync.`,
+      });
+    });
+    const unlistenGDriveErr = listen<{ error?: string }>("gdrive-auth-error", (ev) => {
+      setIsSigningInGDrive(false);
+      setFeedback({
+        type: "error",
+        text: ev.payload?.error || "Google Drive sign-in was cancelled or failed.",
+      });
+    });
+    const unlistenGDriveProg = listen<{ phase: string; done: number; total: number }>(
+      "gdrive-sync-progress",
+      (ev) => {
+        setSyncProgress(ev.payload);
+      }
+    );
     return () => {
       unlisten.then((fn) => fn());
       unlistenSave.then((fn) => fn());
+      unlistenGDriveOk.then((fn) => fn());
+      unlistenGDriveErr.then((fn) => fn());
+      unlistenGDriveProg.then((fn) => fn());
     };
   }, []);
+
+  const handleSelectProvider = async (nextProvider: CloudSyncProvider) => {
+    if (nextProvider === activeProvider) return;
+    setFeedback(null);
+    try {
+      const nextEnabled =
+        nextProvider === "gdrive"
+          ? Boolean(status?.gdrive_connected)
+          : Boolean(status?.folder_path && status?.enabled);
+      const updated = await invoke<CloudSyncStatus>("configure_cloud_sync", {
+        provider: nextProvider,
+        enabled: nextEnabled,
+      });
+      setStatusMessage(updated);
+      if (updated.is_folder_valid) {
+        const p = await invoke<PeerDeviceInfo[]>("get_sync_peer_devices");
+        setPeers(p || []);
+      } else {
+        setPeers([]);
+      }
+    } catch (err: any) {
+      setFeedback({
+        type: "error",
+        text: typeof err === "string" ? err : err.message || "Failed to switch sync provider",
+      });
+    }
+  };
+
+  const handleGoogleDriveSignIn = async () => {
+    setIsSigningInGDrive(true);
+    setFeedback(null);
+    try {
+      if (isAndroidPlatform()) {
+        const prep = await invoke<{ auth_url: string; redirect_uri: string }>(
+          "gdrive_prepare_android_oauth"
+        );
+        if (!prep?.auth_url) {
+          throw new Error("Could not prepare Google sign-in URL");
+        }
+        if (window.openplayAPI?.openExternalOAuth) {
+          await window.openplayAPI.openExternalOAuth(prep.auth_url);
+          setFeedback({
+            type: "info",
+            text: "Finish signing in with Google in the browser tab to connect Drive.",
+          });
+        } else {
+          throw new Error("Android external OAuth bridge unavailable");
+        }
+      } else {
+        setFeedback({
+          type: "info",
+          text: "Browser opened — sign in with Google to connect OpenPlaySync.",
+        });
+        const updated = await invoke<CloudSyncStatus>("gdrive_sign_in_desktop");
+        setStatusMessage(updated);
+        setIsSigningInGDrive(false);
+        await loadStatusAndPeers();
+        setFeedback({
+          type: "success",
+          text: `Connected Google Drive${updated.gdrive_email ? ` (${updated.gdrive_email})` : ""}. Click Sync Now to sync your library.`,
+        });
+      }
+    } catch (err: any) {
+      setIsSigningInGDrive(false);
+      setFeedback({
+        type: "error",
+        text: typeof err === "string" ? err : err.message || "Google Drive sign-in failed",
+      });
+    }
+  };
+
+  const handleGoogleDriveDisconnect = async () => {
+    setFeedback(null);
+    try {
+      const updated = await invoke<CloudSyncStatus>("gdrive_disconnect");
+      setStatusMessage(updated);
+      setPeers([]);
+      setFeedback({
+        type: "info",
+        text: "Signed out of Google Drive.",
+      });
+    } catch (err: any) {
+      setFeedback({
+        type: "error",
+        text: typeof err === "string" ? err : err.message || "Failed to sign out of Google Drive",
+      });
+    }
+  };
 
   const handleBrowseFolder = async () => {
     try {
@@ -122,7 +244,12 @@ export const CloudSyncSettingsCard: React.FC<CloudSyncSettingsCardProps> = ({
   };
 
   const handleToggleEnabled = async (enabled: boolean) => {
-    if (!status?.folder_path && enabled) {
+    if (activeProvider === "gdrive") {
+      if (!status?.gdrive_connected && enabled) {
+        handleGoogleDriveSignIn();
+        return;
+      }
+    } else if (!status?.folder_path && enabled) {
       handleBrowseFolder();
       return;
     }
@@ -131,7 +258,8 @@ export const CloudSyncSettingsCard: React.FC<CloudSyncSettingsCardProps> = ({
 
     try {
       const updated = await invoke<CloudSyncStatus>("configure_cloud_sync", {
-        folderPath: status?.folder_path || null,
+        provider: activeProvider,
+        folderPath: activeProvider === "folder" ? status?.folder_path || null : null,
         enabled,
       });
       setStatusMessage(updated);
@@ -222,6 +350,7 @@ export const CloudSyncSettingsCard: React.FC<CloudSyncSettingsCardProps> = ({
       });
     } finally {
       setIsSyncing(false);
+      setSyncProgress(null);
     }
   };
 
@@ -274,27 +403,45 @@ export const CloudSyncSettingsCard: React.FC<CloudSyncSettingsCardProps> = ({
           </div>
 
           <div className="flex items-center gap-3">
-            <label className="flex items-center gap-2 cursor-pointer">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(status?.enabled)}
+              onClick={() => handleToggleEnabled(!status?.enabled)}
+              className="flex items-center gap-2 cursor-pointer py-1 px-1 rounded-lg"
+            >
               <span className="text-xs text-zinc-400">
                 {status?.enabled ? "Enabled" : "Disabled"}
               </span>
-              <input
-                type="checkbox"
-                checked={status?.enabled || false}
-                onChange={(e) => handleToggleEnabled(e.target.checked)}
-                className="sr-only peer"
-              />
-              <div className="w-9 h-5 bg-white/10 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-sky-500 relative cursor-pointer" />
-            </label>
+              <span
+                className="relative inline-flex items-center w-10 h-5 rounded-full transition-colors shrink-0"
+                style={{
+                  backgroundColor: status?.enabled ? "#0ea5e9" : "rgba(255, 255, 255, 0.16)",
+                }}
+              >
+                <span
+                  className="inline-block w-4 h-4 rounded-full bg-white shadow transition-transform duration-150"
+                  style={{
+                    transform: status?.enabled ? "translateX(22px)" : "translateX(2px)",
+                  }}
+                />
+              </span>
+            </button>
 
             {status?.enabled && status?.is_folder_valid ? (
               <button
                 onClick={handleTriggerSync}
                 disabled={isSyncing}
-                className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm disabled:opacity-50"
+                className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm disabled:opacity-50 whitespace-nowrap"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? "animate-spin" : ""}`} />
-                {isSyncing ? "Syncing..." : "Sync Now"}
+                {isSyncing
+                  ? syncProgress && syncProgress.total > 0
+                    ? `${syncProgress.phase === "uploading" ? "Uploading" : "Downloading"} ${syncProgress.done}/${syncProgress.total}`
+                    : syncProgress?.phase === "merging"
+                    ? "Merging..."
+                    : "Syncing..."
+                  : "Sync Now"}
               </button>
             ) : status?.enabled && status?.folder_path && !status?.is_folder_valid ? (
               <button
@@ -355,31 +502,117 @@ export const CloudSyncSettingsCard: React.FC<CloudSyncSettingsCardProps> = ({
         )}
       </div>
 
-      {/* Sync folder and device name configuration */}
+      {/* Sync provider + folder/Google Drive and device name configuration */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* Sync Folder Selector */}
+        {/* Sync Provider & Connection Card */}
         <div className="p-4 rounded-xl bg-white/[0.02] border border-white/5 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-white flex items-center gap-1.5">
-              <HardDrive className="w-4 h-4 text-zinc-400" />
-              Shared Sync Folder
+              {activeProvider === "gdrive" ? (
+                <Cloud className="w-4 h-4 text-sky-400" />
+              ) : (
+                <HardDrive className="w-4 h-4 text-zinc-400" />
+              )}
+              Sync Provider
             </span>
-            <button
-              onClick={handleBrowseFolder}
-              className="text-xs text-sky-400 hover:text-sky-300 font-medium flex items-center gap-1 cursor-pointer transition-colors"
-            >
-              <FolderOpen className="w-3.5 h-3.5" />
-              {status?.folder_path ? "Change" : "Browse..."}
-            </button>
+            <div className="flex items-center p-0.5 rounded-lg bg-black/40 border border-white/10 text-[11px]">
+              <button
+                type="button"
+                onClick={() => handleSelectProvider("folder")}
+                className={`px-2 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                  activeProvider === "folder"
+                    ? "bg-white/15 text-white"
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                Local Folder
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectProvider("gdrive")}
+                className={`px-2 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                  activeProvider === "gdrive"
+                    ? "bg-sky-500/25 text-sky-200 border border-sky-400/30"
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                Google Drive
+              </button>
+            </div>
           </div>
 
-          <div className="p-2.5 rounded-lg bg-black/40 border border-white/5 text-[11px] text-zinc-400 truncate font-mono">
-            {status?.folder_path || "No sync directory configured"}
-          </div>
+          {activeProvider === "gdrive" ? (
+            <div className="space-y-2.5">
+              {status?.gdrive_connected ? (
+                <>
+                  <div className="p-2.5 rounded-lg bg-black/40 border border-white/10 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-white truncate">
+                        {status.gdrive_email || "Google Account"}
+                      </div>
+                      <div className="text-[10px] text-zinc-400 font-mono truncate">
+                        My Drive / OpenPlaySync
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleGoogleDriveDisconnect}
+                      className="px-2.5 py-1 rounded-md bg-white/5 hover:bg-rose-500/20 text-zinc-300 hover:text-rose-200 border border-white/10 text-[11px] font-medium flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+                    >
+                      <LogOut className="w-3 h-3" />
+                      <span>Sign Out</span>
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-zinc-500">
+                    Syncs directly to your own Google Drive folder (drive.file scope — OpenPlay only accesses files it creates).
+                  </p>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleGoogleDriveSignIn}
+                    disabled={isSigningInGDrive}
+                    className="w-full py-2 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {isSigningInGDrive ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <LogIn className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {isSigningInGDrive ? "Waiting for Google Sign-In..." : "Sign in with Google Drive"}
+                    </span>
+                  </button>
+                  <p className="text-[11px] text-zinc-500">
+                    Sign in on PC and Android to sync your library, playtime, artwork, and saves directly via your own Google Drive — no extra sync apps needed.
+                  </p>
+                </>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-zinc-400">Shared Folder Path</span>
+                <button
+                  type="button"
+                  onClick={handleBrowseFolder}
+                  className="text-xs text-sky-400 hover:text-sky-300 font-medium flex items-center gap-1 cursor-pointer transition-colors"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  {status?.folder_path ? "Change" : "Browse..."}
+                </button>
+              </div>
 
-          <p className="text-[11px] text-zinc-500">
-            Select a folder synced by your cloud provider (e.g. OneDrive, Syncthing, Dropbox, or a network NAS).
-          </p>
+              <div className="p-2.5 rounded-lg bg-black/40 border border-white/5 text-[11px] text-zinc-400 truncate font-mono">
+                {status?.folder_path || "No sync directory configured"}
+              </div>
+
+              <p className="text-[11px] text-zinc-500">
+                Select a folder synced by your cloud provider (e.g. OneDrive, Syncthing, Dropbox, or a network NAS).
+              </p>
+            </>
+          )}
         </div>
 
         {/* Device Identity */}
@@ -426,59 +659,89 @@ export const CloudSyncSettingsCard: React.FC<CloudSyncSettingsCardProps> = ({
         </div>
 
         <div className="divide-y divide-white/5">
-          <label className="py-2.5 first:pt-1 flex items-center justify-between gap-4 cursor-pointer">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={status?.sync_settings ?? true}
+            onClick={() => handleToggleSyncScope({ syncSettings: !(status?.sync_settings ?? true) })}
+            className="w-full text-left py-2.5 first:pt-1 flex items-center justify-between gap-4 cursor-pointer"
+          >
             <div className="min-w-0">
               <div className="text-xs font-medium text-white">Settings &amp; Appearance</div>
               <div className="text-[11px] text-zinc-500">
                 Layout, theme preferences, filters, and app behavior.
               </div>
             </div>
-            <div className="shrink-0">
-              <input
-                type="checkbox"
-                checked={status?.sync_settings ?? true}
-                onChange={(e) => handleToggleSyncScope({ syncSettings: e.target.checked })}
-                className="sr-only peer"
+            <span
+              className="relative inline-flex items-center w-10 h-5 rounded-full transition-colors shrink-0"
+              style={{
+                backgroundColor: (status?.sync_settings ?? true) ? "#0ea5e9" : "rgba(255, 255, 255, 0.16)",
+              }}
+            >
+              <span
+                className="inline-block w-4 h-4 rounded-full bg-white shadow transition-transform duration-150"
+                style={{
+                  transform: (status?.sync_settings ?? true) ? "translateX(22px)" : "translateX(2px)",
+                }}
               />
-              <div className="w-9 h-5 bg-white/10 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-sky-500 relative cursor-pointer" />
-            </div>
-          </label>
+            </span>
+          </button>
 
-          <label className="py-2.5 flex items-center justify-between gap-4 cursor-pointer">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={status?.sync_extensions ?? true}
+            onClick={() => handleToggleSyncScope({ syncExtensions: !(status?.sync_extensions ?? true) })}
+            className="w-full text-left py-2.5 flex items-center justify-between gap-4 cursor-pointer"
+          >
             <div className="min-w-0">
               <div className="text-xs font-medium text-white">Themes &amp; Plugins</div>
               <div className="text-[11px] text-zinc-500">
                 Installed theme and plugin packages, active states, and extension settings.
               </div>
             </div>
-            <div className="shrink-0">
-              <input
-                type="checkbox"
-                checked={status?.sync_extensions ?? true}
-                onChange={(e) => handleToggleSyncScope({ syncExtensions: e.target.checked })}
-                className="sr-only peer"
+            <span
+              className="relative inline-flex items-center w-10 h-5 rounded-full transition-colors shrink-0"
+              style={{
+                backgroundColor: (status?.sync_extensions ?? true) ? "#0ea5e9" : "rgba(255, 255, 255, 0.16)",
+              }}
+            >
+              <span
+                className="inline-block w-4 h-4 rounded-full bg-white shadow transition-transform duration-150"
+                style={{
+                  transform: (status?.sync_extensions ?? true) ? "translateX(22px)" : "translateX(2px)",
+                }}
               />
-              <div className="w-9 h-5 bg-white/10 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-sky-500 relative cursor-pointer" />
-            </div>
-          </label>
+            </span>
+          </button>
 
-          <label className="py-2.5 flex items-center justify-between gap-4 cursor-pointer">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={status?.sync_api_keys ?? false}
+            onClick={() => handleToggleSyncScope({ syncApiKeys: !(status?.sync_api_keys ?? false) })}
+            className="w-full text-left py-2.5 flex items-center justify-between gap-4 cursor-pointer"
+          >
             <div className="min-w-0">
               <div className="text-xs font-medium text-white">API Keys</div>
               <div className="text-[11px] text-zinc-500">
                 SteamGridDB, IGDB, and RetroAchievements keys. Storefront logins stay local.
               </div>
             </div>
-            <div className="shrink-0">
-              <input
-                type="checkbox"
-                checked={status?.sync_api_keys ?? false}
-                onChange={(e) => handleToggleSyncScope({ syncApiKeys: e.target.checked })}
-                className="sr-only peer"
+            <span
+              className="relative inline-flex items-center w-10 h-5 rounded-full transition-colors shrink-0"
+              style={{
+                backgroundColor: (status?.sync_api_keys ?? false) ? "#0ea5e9" : "rgba(255, 255, 255, 0.16)",
+              }}
+            >
+              <span
+                className="inline-block w-4 h-4 rounded-full bg-white shadow transition-transform duration-150"
+                style={{
+                  transform: (status?.sync_api_keys ?? false) ? "translateX(22px)" : "translateX(2px)",
+                }}
               />
-              <div className="w-9 h-5 bg-white/10 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-sky-500 relative cursor-pointer" />
-            </div>
-          </label>
+            </span>
+          </button>
 
           <div className="py-2.5 last:pb-0.5 flex items-center justify-between gap-4">
             <div className="min-w-0">

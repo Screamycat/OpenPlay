@@ -34,6 +34,10 @@ import {
   ShieldAlert,
   FolderOpen,
 } from "lucide-react";
+import {
+  scrollElementIntoContainerView,
+  smoothScrollContainerTo,
+} from "../../utils/spatialNavigation";
 import { Game } from "../../types/game";
 import { ConsoleProfile } from "../../types/config";
 import { invoke } from "../../utils/ipc";
@@ -56,6 +60,8 @@ import { VideoPlayer } from "../VideoPlayer";
 import { getYouTubeEmbedUrl } from "../TrailerModal";
 import { UltrawideMediaStage } from "./UltrawideMediaStage";
 import { useGamepad } from "../../contexts/GamepadContext";
+import { isAndroidPlatform } from "../../utils/ipc";
+import { getPrimaryPlayActionForCurrentOs } from "../../utils/playActions";
 import { ControllerGlyph } from "../gamepad/ControllerGlyph";
 import {
   playBack,
@@ -100,7 +106,7 @@ interface ConsoleHomeProps {
   sortDirection: "asc" | "desc";
   onSortDirectionChange: (dir: "asc" | "desc") => void;
   onOpenDetails: (game: Game) => void;
-  onLaunchGame: (game: Game) => void;
+  onLaunchGame: (game: Game, actionId?: string) => void;
   onInstallGame: (game: Game) => void;
   onOpenGameOptions: (game: Game) => void;
   onOpenSystemMenu: () => void;
@@ -144,6 +150,194 @@ function formatHltbShort(hours?: number): string | null {
   const m = Math.round((hours - h) * 60);
   return m > 0 ? `${h}h ${m}m` : `${h}h`;
 }
+
+interface ConsoleGameCardProps {
+  game: Game;
+  isSelected: boolean;
+  isCarouselCard: boolean;
+  isRunning: boolean;
+  registerCardNode: (gameId: string, node: HTMLButtonElement | null) => void;
+  registerVideoCard: (cardEl: HTMLElement | null, videoEl: HTMLVideoElement | null) => void;
+  onSelectGameId: (gameId: string) => void;
+  onOpenDetails: (game: Game) => void;
+  onOpenGameOptions: (game: Game) => void;
+}
+
+const ConsoleGameCard = React.memo<ConsoleGameCardProps>(
+  ({
+    game,
+    isSelected,
+    isCarouselCard,
+    isRunning,
+    registerCardNode,
+    registerVideoCard,
+    onSelectGameId,
+    onOpenDetails,
+    onOpenGameOptions,
+  }) => {
+    const cardRef = useRef<HTMLButtonElement | null>(null);
+    const videoRef = useRef<HTMLVideoElement | null>(null);
+    const onAndroid = isAndroidPlatform();
+
+    const coverSrc = resolveGridCoverSrc(game.cover_image, 540);
+    const coverIsVideo = Boolean(coverSrc && isVideoSrc(coverSrc));
+    const staticPoster = useMemo(
+      () => (coverIsVideo ? getStaticFallbackCover(coverSrc) : undefined),
+      [coverIsVideo, coverSrc]
+    );
+    const hasInstalled =
+      game.is_installed || Boolean(game.sibling_games?.some((s) => s.is_installed));
+
+    useEffect(() => {
+      const node = cardRef.current;
+      registerCardNode(game.id, node);
+      return () => {
+        registerCardNode(game.id, null);
+      };
+    }, [game.id, registerCardNode]);
+
+    useEffect(() => {
+      if (!coverIsVideo) return;
+      const cardEl = cardRef.current;
+      const vEl = videoRef.current;
+      if (!cardEl || !vEl) return;
+      registerVideoCard(cardEl, vEl);
+      return () => {
+        registerVideoCard(cardEl, null);
+      };
+    }, [coverIsVideo, coverSrc, registerVideoCard]);
+
+    useEffect(() => {
+      if (!coverIsVideo) return;
+      const vEl = videoRef.current;
+      if (!vEl) return;
+      vEl.defaultMuted = true;
+      vEl.muted = true;
+      vEl.dataset.selected = isSelected ? "true" : "false";
+      if (onAndroid) {
+        if (isSelected) {
+          if (vEl.preload === "none") vEl.preload = "auto";
+          if (vEl.dataset.inView !== "false" && vEl.paused) {
+            vEl.play().catch(() => {});
+          }
+        } else if (vEl.readyState >= 2 && !vEl.paused) {
+          vEl.pause();
+        }
+      }
+    }, [coverIsVideo, isSelected, onAndroid]);
+
+    return (
+      <button
+        ref={cardRef}
+        type="button"
+        data-console-part="card"
+        data-selected={isSelected ? "true" : "false"}
+        onClick={() => {
+          if (isSelected) {
+            playConfirm();
+            onOpenDetails(game);
+          } else {
+            playNavTick();
+            onSelectGameId(game.id);
+          }
+        }}
+        onDoubleClick={() => {
+          playConfirm();
+          onOpenDetails(game);
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onSelectGameId(game.id);
+          onOpenGameOptions(game);
+        }}
+        style={{
+          borderRadius: "var(--console-card-radius, 14px)",
+        }}
+        className={`relative aspect-[2/3] ${
+          isCarouselCard ? "console-carousel-card shrink-0" : "w-full"
+        } overflow-hidden bg-zinc-900/90 border transition-all duration-200 cursor-pointer text-left group ${
+          isSelected
+            ? isCarouselCard
+              ? "scale-[1.06] lg:scale-[1.08] -translate-y-1 lg:-translate-y-2 border-white z-20"
+              : "scale-[1.04] border-white z-10"
+            : "border-white/10 hover:border-white/35 hover:scale-[1.02]"
+        } ${
+          !hasInstalled
+            ? isSelected
+              ? "console-cover-uninstalled-selected opacity-90"
+              : "console-cover-uninstalled opacity-55 hover:opacity-80"
+            : isSelected
+            ? "opacity-100"
+            : "opacity-85 hover:opacity-100"
+        }`}
+      >
+        {coverSrc ? (
+          coverIsVideo ? (
+            <video
+              ref={videoRef}
+              src={coverSrc}
+              poster={staticPoster}
+              autoPlay={!onAndroid || isSelected}
+              loop={!onAndroid || isSelected}
+              muted
+              playsInline
+              preload={onAndroid ? (isSelected ? "auto" : "none") : "metadata"}
+              onTimeUpdate={(e) => {
+                if (
+                  onAndroid &&
+                  !isSelected &&
+                  e.currentTarget.currentTime > 0.02 &&
+                  !e.currentTarget.paused
+                ) {
+                  e.currentTarget.pause();
+                }
+              }}
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <img
+              src={coverSrc}
+              alt={game.title}
+              loading="lazy"
+              decoding="async"
+              className="w-full h-full object-cover"
+            />
+          )
+        ) : (
+          <div className="w-full h-full flex flex-col items-center justify-center p-4 bg-gradient-to-br from-slate-800 to-slate-950 text-center">
+            <span className="text-sm font-bold text-white/85 line-clamp-3">
+              {game.title}
+            </span>
+          </div>
+        )}
+
+        {/* Subtle bottom gradient + favorite / cloud / running indicators */}
+        <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/75 via-black/20 to-transparent pointer-events-none" />
+
+        {game.is_favorite && (
+          <div className="absolute top-2 right-2 w-6 h-6 rounded-full bg-black/65 backdrop-blur flex items-center justify-center">
+            <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+          </div>
+        )}
+
+        {!hasInstalled && (
+          <div
+            title="Not Installed"
+            className="absolute bottom-2 right-2 w-6 h-6 rounded-full bg-black/65 backdrop-blur border border-white/15 flex items-center justify-center text-white/75"
+          >
+            <Cloud className="w-3.5 h-3.5" />
+          </div>
+        )}
+
+        {isRunning && (
+          <div className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-black uppercase tracking-wider">
+            Playing
+          </div>
+        )}
+      </button>
+    );
+  }
+);
 
 export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
   games,
@@ -206,6 +400,7 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
   const videoObserverRef = useRef<IntersectionObserver | null>(null);
 
   useEffect(() => {
+    const onAndroid = isAndroidPlatform();
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
@@ -215,7 +410,14 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
             video.dataset.inView = "true";
             video.defaultMuted = true;
             video.muted = true;
-            if (video.paused) {
+            if (onAndroid && video.preload === "none") {
+              video.preload = "auto";
+            }
+            const shouldPlay =
+              !onAndroid ||
+              video.dataset.selected === "true" ||
+              video.readyState < 2;
+            if (shouldPlay && video.paused) {
               video.play().catch(() => {});
             }
           } else {
@@ -226,15 +428,22 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
           }
         }
       },
-      { rootMargin: "180px" }
+      { rootMargin: onAndroid ? "48px" : "180px" }
     );
     videoObserverRef.current = observer;
+    for (const cardEl of videoElementsMapRef.current.keys()) {
+      observer.observe(cardEl);
+    }
     return () => {
       observer.disconnect();
       videoObserverRef.current = null;
-      videoElementsMapRef.current.clear();
     };
   }, [viewMode]);
+
+  const registerCardNode = useCallback((gameId: string, node: HTMLButtonElement | null) => {
+    if (node) cardRefs.current.set(gameId, node);
+    else cardRefs.current.delete(gameId);
+  }, []);
 
   const registerVideoCard = useCallback(
     (cardEl: HTMLElement | null, videoEl: HTMLVideoElement | null) => {
@@ -255,6 +464,16 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
     const id = window.setInterval(() => setNowTime(formatClock()), 15000);
     return () => window.clearInterval(id);
   }, []);
+
+  // Prevent Android WebView / Chromium spatial-focus from leaving a native focus outline stuck on
+  // the top Profile button whenever gamepad input activates (never blurs text inputs).
+  useEffect(() => {
+    if (!isControllerActive) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active.tagName === "BUTTON") {
+      active.blur();
+    }
+  }, [isControllerActive, selectedGameId, viewMode]);
 
   // Build available filter facets (same as Desktop)
   const { availableGenres, availableDevelopers, availableSources } = useMemo(() => {
@@ -494,27 +713,11 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
       if (!container) return;
       const targetLeft =
         el.offsetLeft - container.clientWidth / 2 + el.clientWidth / 2;
-      container.scrollTo({
-        left: Math.max(0, targetLeft),
-        behavior: "smooth",
-      });
+      smoothScrollContainerTo(container, Math.max(0, targetLeft), "x");
     } else {
       const scrollHost = el.closest<HTMLElement>('[data-console-part="grid"]');
       if (!scrollHost) return;
-      const hostRect = scrollHost.getBoundingClientRect();
-      const elRect = el.getBoundingClientRect();
-      const pad = 28;
-      if (elRect.top < hostRect.top + pad) {
-        scrollHost.scrollBy({
-          top: elRect.top - hostRect.top - pad,
-          behavior: "smooth",
-        });
-      } else if (elRect.bottom > hostRect.bottom - pad) {
-        scrollHost.scrollBy({
-          top: elRect.bottom - hostRect.bottom + pad,
-          behavior: "smooth",
-        });
-      }
+      scrollElementIntoContainerView(el, "smooth", scrollHost);
       if (gridDetailsScrollRef.current) {
         gridDetailsScrollRef.current.scrollTop = 0;
       }
@@ -595,7 +798,8 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
       const launchTarget = game.is_installed
         ? game
         : game.sibling_games?.find((s) => s.is_installed) || game;
-      onLaunchGame(launchTarget);
+      const primaryAct = getPrimaryPlayActionForCurrentOs(launchTarget.play_actions);
+      onLaunchGame(launchTarget, primaryAct?.id);
     } else {
       onInstallGame(game);
     }
@@ -812,6 +1016,53 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
   const logoIsVideo = isVideoSrc(selectedGame?.logo_image);
   const profileAvatarSrc = resolveImageSrc(activeProfile?.avatar_url || undefined);
 
+  // Key-preserving dual-layer zero-flash hero crossfade:
+  // Every layer keeps a stable `key={layer.src}` so promoting the incoming layer to base NEVER
+  // unmounts or re-decodes an already-playing <video> (eliminating the post-fade black flash!).
+  const [heroLayers, setHeroLayers] = useState<Array<{ src: string; isVideo: boolean; ready: boolean }>>(
+    () => (heroBgSrc ? [{ src: heroBgSrc, isVideo: heroBgIsVideo, ready: true }] : [])
+  );
+
+  useEffect(() => {
+    if (!heroBgSrc) {
+      setHeroLayers([]);
+      return;
+    }
+    setHeroLayers((prev) => {
+      const top = prev[prev.length - 1];
+      if (top && top.src === heroBgSrc) return prev;
+      if (prev.length === 0) {
+        return [{ src: heroBgSrc, isVideo: heroBgIsVideo, ready: !heroBgIsVideo }];
+      }
+      // Keep the most recent settled (ready) layer underneath so fast scrolling never drops to black
+      const settledBase = [...prev].reverse().find((l) => l.ready) || prev[0];
+      if (settledBase.src === heroBgSrc) {
+        return [{ ...settledBase, ready: true }];
+      }
+      return [
+        settledBase,
+        { src: heroBgSrc, isVideo: heroBgIsVideo, ready: false },
+      ];
+    });
+  }, [heroBgSrc, heroBgIsVideo]);
+
+  const topHeroLayer = heroLayers.length > 1 ? heroLayers[heroLayers.length - 1] : null;
+  const topHeroSrc = topHeroLayer?.src ?? null;
+  const topHeroReady = Boolean(topHeroLayer?.ready);
+
+  useEffect(() => {
+    if (!topHeroSrc || !topHeroReady) return;
+    const timer = window.setTimeout(() => {
+      setHeroLayers((prev) => {
+        if (prev.length <= 1) return prev;
+        const latest = prev[prev.length - 1];
+        if (latest.src !== topHeroSrc || !latest.ready) return prev;
+        return [latest];
+      });
+    }, 360);
+    return () => window.clearTimeout(timer);
+  }, [topHeroSrc, topHeroReady]);
+
   const isSelectedRunning = selectedGame && runningGameId === selectedGame.id;
   const isSelectedLaunching = selectedGame && launchingGameId === selectedGame.id;
   const selectedHasInstalled = selectedGame
@@ -837,129 +1088,72 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
   const activeSortLabel =
     SORT_OPTIONS.find((o) => o.key === sortBy)?.label || "Last Played";
 
-  const renderAnimatedCard = (game: Game, idx: number, isCarouselCard: boolean) => {
-    const isSelected = idx === selectedIndex;
-    const coverSrc = resolveGridCoverSrc(game.cover_image, 540);
-    const coverIsVideo = Boolean(coverSrc && isVideoSrc(coverSrc));
-    const staticPoster = coverIsVideo ? getStaticFallbackCover(coverSrc) : undefined;
-    const hasInstalled =
-      game.is_installed || Boolean(game.sibling_games?.some((s) => s.is_installed));
+  // Progressive card batching so opening Console Mode on mobile with 700+ games mounts only
+  // the first ~36 cards instantaneously and seamlessly appends more as you scroll or navigate.
+  const initialCardBatch = isAndroidPlatform() ? 36 : 120;
+  const [renderLimit, setRenderLimit] = useState<number>(initialCardBatch);
 
-    return (
-      <button
-        key={game.id}
-        ref={(node) => {
-          if (node) cardRefs.current.set(game.id, node);
-          else cardRefs.current.delete(game.id);
-        }}
-        type="button"
-        data-console-part="card"
-        data-selected={isSelected ? "true" : "false"}
-        onClick={() => {
-          if (isSelected) {
-            playConfirm();
-            onOpenDetails(game);
-          } else {
-            playNavTick();
-            onSelectGameId(game.id);
-          }
-        }}
-        onDoubleClick={() => {
-          playConfirm();
-          onOpenDetails(game);
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          onSelectGameId(game.id);
-          onOpenGameOptions(game);
-        }}
-        style={{
-          width: isCarouselCard ? "var(--console-card-width, 192px)" : undefined,
-          borderRadius: "var(--console-card-radius, 14px)",
-        }}
-        className={`relative aspect-[2/3] ${
-          isCarouselCard ? "shrink-0" : "w-full"
-        } overflow-hidden bg-zinc-900/90 border transition-all duration-200 cursor-pointer text-left group ${
-          isSelected
-            ? isCarouselCard
-              ? "scale-[1.08] -translate-y-2 border-white z-20"
-              : "scale-[1.04] border-white z-10"
-            : "border-white/10 hover:border-white/35 hover:scale-[1.02]"
-        } ${
-          !hasInstalled
-            ? isSelected
-              ? "grayscale-[25%] opacity-90"
-              : "grayscale-[60%] opacity-50 hover:opacity-80"
-            : isSelected
-            ? "opacity-100"
-            : "opacity-85 hover:opacity-100"
-        }`}
-      >
-        {coverSrc ? (
-          coverIsVideo ? (
-            <video
-              ref={(vEl) => {
-                const cardEl = cardRefs.current.get(game.id) || null;
-                registerVideoCard(cardEl, vEl);
-                if (vEl) {
-                  vEl.defaultMuted = true;
-                  vEl.muted = true;
-                  if (vEl.paused) {
-                    vEl.play().catch(() => {});
-                  }
-                }
-              }}
-              src={coverSrc}
-              poster={staticPoster}
-              autoPlay
-              loop
-              muted
-              playsInline
-              preload="metadata"
-              className="w-full h-full object-cover"
-            />
-          ) : (
-            <img
-              src={coverSrc}
-              alt={game.title}
-              loading="lazy"
-              className="w-full h-full object-cover"
-            />
-          )
-        ) : (
-          <div className="w-full h-full flex flex-col items-center justify-center p-4 bg-gradient-to-br from-slate-800 to-slate-950 text-center">
-            <span className="text-sm font-bold text-white/85 line-clamp-3">
-              {game.title}
-            </span>
-          </div>
-        )}
+  useEffect(() => {
+    setRenderLimit(initialCardBatch);
+  }, [
+    initialCardBatch,
+    activePreset,
+    searchQuery,
+    sortBy,
+    sortDirection,
+    viewMode,
+    filterFavoritesOnly,
+    filterInstallState,
+    selectedGenres,
+    selectedDevelopers,
+    selectedSources,
+  ]);
 
-        {/* Subtle bottom gradient + favorite / cloud / running indicators */}
-        <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/75 via-black/20 to-transparent pointer-events-none" />
+  useEffect(() => {
+    if (selectedIndex + 20 >= renderLimit && renderLimit < visibleGames.length) {
+      setRenderLimit((prev) =>
+        Math.min(visibleGames.length, Math.max(prev + 36, selectedIndex + 36))
+      );
+    }
+  }, [selectedIndex, renderLimit, visibleGames.length]);
 
-        {game.is_favorite && (
-          <div className="absolute top-2 right-2 w-6 h-6 rounded-full bg-black/65 backdrop-blur flex items-center justify-center">
-            <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-          </div>
-        )}
+  const effectiveRenderLimit = Math.min(
+    visibleGames.length,
+    Math.max(renderLimit, selectedIndex + 20)
+  );
+  const renderedGames = useMemo(
+    () => visibleGames.slice(0, effectiveRenderLimit),
+    [visibleGames, effectiveRenderLimit]
+  );
 
-        {!hasInstalled && (
-          <div
-            title="Not Installed"
-            className="absolute bottom-2 right-2 w-6 h-6 rounded-full bg-black/65 backdrop-blur border border-white/15 flex items-center justify-center text-white/75"
-          >
-            <Cloud className="w-3.5 h-3.5" />
-          </div>
-        )}
+  const handleLoadMoreOnScroll = useCallback(
+    (axis: "x" | "y", el: HTMLDivElement) => {
+      if (effectiveRenderLimit >= visibleGames.length) return;
+      const nearEnd =
+        axis === "x"
+          ? el.scrollLeft + el.clientWidth >= el.scrollWidth - 520
+          : el.scrollTop + el.clientHeight >= el.scrollHeight - 520;
+      if (nearEnd) {
+        setRenderLimit((prev) => Math.min(visibleGames.length, prev + 36));
+      }
+    },
+    [effectiveRenderLimit, visibleGames.length]
+  );
 
-        {runningGameId === game.id && (
-          <div className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-black uppercase tracking-wider">
-            Playing
-          </div>
-        )}
-      </button>
-    );
-  };
+  const renderAnimatedCard = (game: Game, idx: number, isCarouselCard: boolean) => (
+    <ConsoleGameCard
+      key={game.id}
+      game={game}
+      isSelected={idx === selectedIndex}
+      isCarouselCard={isCarouselCard}
+      isRunning={runningGameId === game.id}
+      registerCardNode={registerCardNode}
+      registerVideoCard={registerVideoCard}
+      onSelectGameId={onSelectGameId}
+      onOpenDetails={onOpenDetails}
+      onOpenGameOptions={onOpenGameOptions}
+    />
+  );
 
   return (
     <div
@@ -972,54 +1166,92 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
         data-console-part="hero-backdrop"
         className="console-diagonal-backdrop absolute inset-0 pointer-events-none overflow-hidden"
       >
-        {heroBgSrc ? (
-          <UltrawideMediaStage
-            key={heroBgSrc}
-            src={heroBgSrc}
-            isVideo={heroBgIsVideo}
-            loop
-            muted
-            centerFilter="blur(var(--console-bg-blur, 4px)) saturate(1.12)"
-            className="animate-bg-crossfade"
-          />
-        ) : (
-          <div className="console-ambient-mesh absolute inset-0" />
-        )}
+        <div className="absolute inset-0 z-0 overflow-hidden">
+          {heroLayers.length > 0 ? (
+            heroLayers.map((layer, idx) => {
+              const isIncoming = idx > 0;
+              return (
+                <div
+                  key={layer.src}
+                  className={`absolute inset-0 transition-opacity duration-350 ease-out ${
+                    !isIncoming || layer.ready ? "opacity-100" : "opacity-0"
+                  }`}
+                  style={{ zIndex: idx }}
+                >
+                  <UltrawideMediaStage
+                    src={layer.src}
+                    isVideo={layer.isVideo}
+                    loop
+                    muted
+                    centerFilter={
+                      isAndroidPlatform() && layer.isVideo
+                        ? undefined
+                        : "blur(var(--console-bg-blur, 2px)) saturate(1.16)"
+                    }
+                    onLoadedData={() => {
+                      if (!layer.ready) {
+                        setHeroLayers((prev) =>
+                          prev.map((item) =>
+                            item.src === layer.src ? { ...item, ready: true } : item
+                          )
+                        );
+                      }
+                    }}
+                    onError={() => {
+                      setHeroLayers((prev) =>
+                        prev.map((item) =>
+                          item.src === layer.src ? { ...item, ready: true } : item
+                        )
+                      );
+                    }}
+                  />
+                </div>
+              );
+            })
+          ) : (
+            <div className="console-ambient-mesh absolute inset-0" />
+          )}
+        </div>
 
-        {/* Cinematic Dark Gradient Vignettes */}
+        {/* Cinematic Directional Vignettes: Always z-10 ABOVE both base and incoming hero layers so there is NEVER a bright un-vignetted flash */}
         <div
-          className="absolute inset-0 transition-opacity duration-300"
+          className="absolute inset-0 z-10 transition-opacity duration-300"
           style={{
-            backgroundColor: `rgba(5, 7, 13, var(--console-bg-dim, 0.56))`,
+            backgroundColor:
+              viewMode === "carousel"
+                ? `rgba(5, 7, 13, var(--console-bg-dim, 0.22))`
+                : `rgba(5, 7, 13, 0.50)`,
           }}
         />
         <div
-          className="absolute inset-0"
+          className="absolute inset-0 z-10"
           style={{
             background:
               viewMode === "carousel"
-                ? "linear-gradient(180deg, rgba(6,8,15,0.68) 0%, rgba(6,8,15,0.18) 32%, rgba(6,8,15,0.72) 66%, rgba(6,8,15,0.96) 100%)"
-                : "linear-gradient(180deg, rgba(6,8,15,0.84) 0%, rgba(6,8,15,0.78) 50%, rgba(6,8,15,0.96) 100%)",
+                ? "linear-gradient(180deg, rgba(6,8,15,0.46) 0%, rgba(6,8,15,0.03) 26%, rgba(6,8,15,0.28) 64%, rgba(6,8,15,0.92) 100%)"
+                : "linear-gradient(180deg, rgba(6,8,15,0.82) 0%, rgba(6,8,15,0.74) 50%, rgba(6,8,15,0.95) 100%)",
           }}
         />
         <div
-          className="absolute inset-0"
+          className="absolute inset-0 z-10"
           style={{
             background:
-              "linear-gradient(90deg, rgba(6,8,15,0.78) 0%, rgba(6,8,15,0.22) 48%, rgba(6,8,15,0.65) 100%)",
+              viewMode === "carousel"
+                ? "linear-gradient(90deg, rgba(6,8,15,0.72) 0%, rgba(6,8,15,0.34) 36%, rgba(6,8,15,0.02) 66%, rgba(6,8,15,0.18) 100%)"
+                : "linear-gradient(90deg, rgba(6,8,15,0.68) 0%, rgba(6,8,15,0.24) 48%, rgba(6,8,15,0.58) 100%)",
           }}
         />
       </div>
 
-      {/* Safe-Zone Centered Foreground Layout (Ultrawide 32:9 & 16:9 TV Optimized) */}
+      {/* Safe-Zone Centered Foreground Layout (Compact on < lg, Ultrawide 32:9 & 16:9 TV on lg+) */}
       <div
-        className="relative z-10 flex-1 min-h-0 flex flex-col w-full mx-auto px-6 sm:px-10 md:px-14 pt-5 pb-3"
+        className="relative z-10 flex-1 min-h-0 flex flex-col w-full mx-auto px-3.5 pt-2 pb-1.5 lg:px-14 lg:pt-5 lg:pb-3"
         style={{ maxWidth: "var(--console-safe-width, 2200px)" }}
       >
         {/* TOP FLOATING STATUS BAR */}
         <header
           data-console-part="top-bar"
-          className="flex items-center justify-between gap-4 shrink-0 pb-3"
+          className="flex items-center justify-between gap-2 lg:gap-4 shrink-0 pb-1.5 lg:pb-3"
         >
           {/* Left: Profile Badge */}
           <button
@@ -1028,11 +1260,11 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
               playConfirm();
               onOpenProfileSwitch();
             }}
-            className="flex items-center space-x-3 pl-1.5 pr-4 py-1.5 rounded-full bg-white/[0.07] hover:bg-white/[0.14] border border-white/10 backdrop-blur-xl transition-all cursor-pointer shrink-0"
+            className="flex items-center space-x-2 lg:space-x-3 pl-1 pr-2.5 py-1 lg:pl-1.5 lg:pr-4 lg:py-1.5 rounded-full bg-white/[0.07] hover:bg-white/[0.14] border border-white/10 backdrop-blur-xl transition-all cursor-pointer shrink-0"
             title="Switch Profile"
           >
             <div
-              className="w-8 h-8 rounded-full overflow-hidden flex items-center justify-center border border-white/20 shrink-0"
+              className="w-6 h-6 lg:w-8 lg:h-8 rounded-full overflow-hidden flex items-center justify-center border border-white/20 shrink-0"
               style={{
                 backgroundColor: activeProfile?.accent_color || "var(--console-accent, #783efe)",
               }}
@@ -1044,20 +1276,20 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
                   className="w-full h-full object-cover object-top"
                 />
               ) : (
-                <span className="text-xs font-black text-white uppercase">
+                <span className="text-[10px] lg:text-xs font-black text-white uppercase">
                   {(activeProfile?.name || "P").slice(0, 1)}
                 </span>
               )}
             </div>
-            <span className="text-xs font-bold tracking-wide text-white/95 max-w-[130px] truncate">
+            <span className="text-[11px] lg:text-xs font-bold tracking-wide text-white/95 max-w-[84px] lg:max-w-[130px] truncate">
               {activeProfile?.name || "Player"}
             </span>
           </button>
 
           {/* Center: Filter Presets Ribbon (LB / RB) */}
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1 px-2 rounded-full bg-black/35 border border-white/10 backdrop-blur-xl max-w-full">
+          <div className="flex items-center gap-1 lg:gap-1.5 overflow-x-auto no-scrollbar py-0.5 px-1.5 lg:py-1 lg:px-2 rounded-full bg-black/35 border border-white/10 backdrop-blur-xl min-w-0 max-w-full">
             {isControllerActive && (
-              <span className="px-1.5 opacity-70 shrink-0">
+              <span className="px-1 lg:px-1.5 opacity-70 shrink-0">
                 <ControllerGlyph
                   button="LB"
                   profile={glyphProfile}
@@ -1076,7 +1308,7 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
                     playTabSwitch();
                     onPresetChange(preset.id);
                   }}
-                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
+                  className={`px-2.5 py-1 lg:px-3.5 lg:py-1.5 rounded-full text-[11px] lg:text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
                     active
                       ? "bg-white text-slate-950 shadow-md"
                       : "text-white/65 hover:text-white hover:bg-white/10"
@@ -1087,7 +1319,7 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
               );
             })}
             {isControllerActive && (
-              <span className="px-1.5 opacity-70 shrink-0">
+              <span className="px-1 lg:px-1.5 opacity-70 shrink-0">
                 <ControllerGlyph
                   button="RB"
                   profile={glyphProfile}
@@ -1099,17 +1331,17 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
           </div>
 
           {/* Right: Search, Filter, Sort, View Toggle, Achievements, Clock, System Menu */}
-          <div className="flex items-center space-x-2 shrink-0">
+          <div className="flex items-center space-x-1.5 lg:space-x-2 shrink-0">
             {searchBarOpen || searchQuery ? (
-              <div className="flex items-center bg-black/55 border border-white/20 rounded-full pl-3 pr-2 py-1 backdrop-blur-xl">
-                <Search className="w-3.5 h-3.5 text-white/60 mr-2 shrink-0" />
+              <div className="flex items-center bg-black/55 border border-white/20 rounded-full pl-2.5 pr-1.5 py-0.5 lg:pl-3 lg:pr-2 lg:py-1 backdrop-blur-xl">
+                <Search className="w-3.5 h-3.5 text-white/60 mr-1.5 lg:mr-2 shrink-0" />
                 <input
                   ref={searchInputRef}
                   type="text"
                   value={searchQuery}
                   onChange={(e) => onSearchQueryChange(e.target.value)}
                   placeholder="Search games..."
-                  className="bg-transparent text-xs text-white placeholder-white/40 focus:outline-none w-36"
+                  className="bg-transparent text-xs text-white placeholder-white/40 focus:outline-none w-24 lg:w-36"
                 />
                 <button
                   type="button"
@@ -1127,9 +1359,9 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
                 type="button"
                 onClick={handleOpenSearch}
                 title="Search Library (/)"
-                className="w-9 h-9 rounded-full bg-white/[0.07] hover:bg-white/[0.15] border border-white/10 backdrop-blur-xl flex items-center justify-center text-white/80 hover:text-white transition-all cursor-pointer"
+                className="w-7 h-7 lg:w-9 lg:h-9 rounded-full bg-white/[0.07] hover:bg-white/[0.15] border border-white/10 backdrop-blur-xl flex items-center justify-center text-white/80 hover:text-white transition-all cursor-pointer"
               >
-                <Search className="w-4 h-4" />
+                <Search className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
               </button>
             )}
 
@@ -1141,7 +1373,7 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
                 setIsFilterModalOpen(true);
               }}
               title="Filter Library (L3 / F)"
-              className={`h-9 px-3 rounded-full border backdrop-blur-xl flex items-center space-x-1.5 text-xs font-semibold transition-all cursor-pointer ${
+              className={`h-7 px-2 lg:h-9 lg:px-3 rounded-full border backdrop-blur-xl flex items-center space-x-1 lg:space-x-1.5 text-xs font-semibold transition-all cursor-pointer ${
                 activeFilterCount > 0
                   ? "bg-white text-slate-950 border-white"
                   : "bg-white/[0.07] hover:bg-white/[0.15] border-white/10 text-white/85"
@@ -1161,7 +1393,7 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
                 setIsSortModalOpen(true);
               }}
               title="Sort Library (R3 / S)"
-              className="h-9 px-3 rounded-full bg-white/[0.07] hover:bg-white/[0.15] border border-white/10 backdrop-blur-xl flex items-center space-x-1.5 text-xs font-semibold text-white/85 hover:text-white transition-all cursor-pointer"
+              className="h-7 px-2 lg:h-9 lg:px-3 rounded-full bg-white/[0.07] hover:bg-white/[0.15] border border-white/10 backdrop-blur-xl flex items-center space-x-1 lg:space-x-1.5 text-xs font-semibold text-white/85 hover:text-white transition-all cursor-pointer"
             >
               <ArrowUpDown className="w-3.5 h-3.5" />
               <span className="hidden xl:inline">{activeSortLabel}</span>
@@ -1178,7 +1410,7 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
                   ? "Switch to Fullscreen Grid (Down / Tab)"
                   : "Switch to Horizontal Carousel (Up / Tab)"
               }
-              className="h-9 px-3 rounded-full bg-white/[0.07] hover:bg-white/[0.15] border border-white/10 backdrop-blur-xl flex items-center space-x-1.5 text-xs font-semibold text-white/85 hover:text-white transition-all cursor-pointer"
+              className="h-7 px-2 lg:h-9 lg:px-3 rounded-full bg-white/[0.07] hover:bg-white/[0.15] border border-white/10 backdrop-blur-xl flex items-center space-x-1 lg:space-x-1.5 text-xs font-semibold text-white/85 hover:text-white transition-all cursor-pointer"
             >
               {viewMode === "carousel" ? (
                 <>
@@ -1200,12 +1432,12 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
                 onOpenAchievementHub();
               }}
               title="Achievement Hunter Hub"
-              className="w-9 h-9 rounded-full bg-white/[0.07] hover:bg-white/[0.15] border border-white/10 backdrop-blur-xl flex items-center justify-center text-amber-300/90 hover:text-amber-200 transition-all cursor-pointer"
+              className="w-7 h-7 lg:w-9 lg:h-9 rounded-full bg-white/[0.07] hover:bg-white/[0.15] border border-white/10 backdrop-blur-xl flex items-center justify-center text-amber-300/90 hover:text-amber-200 transition-all cursor-pointer"
             >
-              <Trophy className="w-4 h-4" />
+              <Trophy className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
             </button>
 
-            <span className="text-xs font-bold text-white/80 tabular-nums px-3 py-2 rounded-full bg-white/[0.06] border border-white/10 backdrop-blur-xl">
+            <span className="hidden sm:inline text-[11px] lg:text-xs font-bold text-white/80 tabular-nums px-2 py-1 lg:px-3 lg:py-2 rounded-full bg-white/[0.06] border border-white/10 backdrop-blur-xl">
               {nowTime}
             </span>
 
@@ -1216,9 +1448,9 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
                 onOpenSystemMenu();
               }}
               title="Console Menu (Start / Esc)"
-              className="w-9 h-9 rounded-full bg-white/[0.09] hover:bg-white/[0.2] border border-white/15 backdrop-blur-xl flex items-center justify-center text-white transition-all cursor-pointer"
+              className="w-7 h-7 lg:w-9 lg:h-9 rounded-full bg-white/[0.09] hover:bg-white/[0.2] border border-white/15 backdrop-blur-xl flex items-center justify-center text-white transition-all cursor-pointer"
             >
-              <Menu className="w-4 h-4" />
+              <Menu className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
             </button>
           </div>
         </header>
@@ -1245,15 +1477,15 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
             )}
           </div>
         ) : viewMode === "carousel" ? (
-          <div className="flex-1 min-h-0 flex flex-col justify-between pt-1 pb-1">
-            {/* UPPER HERO STAGE (Rich Desktop-Parity Metadata + Clean Telemetry Strip!) */}
+          <div className="flex-1 min-h-0 flex flex-col justify-between pt-0.5 lg:pt-1 pb-0.5 lg:pb-1 overflow-hidden">
+            {/* UPPER HERO STAGE (Compact zero-overlap band on < lg, Rich Desktop-Parity on lg+) */}
             {selectedGame && (
               <div
                 data-console-part="hero-stage"
-                className="flex-1 min-h-0 flex flex-col justify-center max-w-4xl py-2 animate-in fade-in duration-300"
+                className="flex-1 min-h-0 overflow-hidden flex flex-col justify-center max-w-4xl py-0.5 lg:py-2 animate-in fade-in duration-300"
               >
                 {/* Logo or Crisp Title (Animated Logo Supported + Viewport Clamped) */}
-                <div className="mb-3">
+                <div className="mb-1.5 lg:mb-3 shrink-0">
                   {logoSrc ? (
                     logoIsVideo ? (
                       <video
@@ -1263,49 +1495,49 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
                         loop
                         muted
                         playsInline
-                        className="max-h-[15vh] max-w-[460px] w-auto object-contain object-left drop-shadow-[0_10px_28px_rgba(0,0,0,0.85)]"
+                        className="max-h-[44px] max-w-[230px] lg:max-h-[15vh] lg:max-w-[460px] w-auto object-contain object-left drop-shadow-[0_10px_28px_rgba(0,0,0,0.85)]"
                       />
                     ) : (
                       <img
                         src={logoSrc}
                         alt={selectedGame.title}
-                        className="max-h-[15vh] max-w-[460px] w-auto object-contain object-left drop-shadow-[0_10px_28px_rgba(0,0,0,0.85)]"
+                        className="max-h-[44px] max-w-[230px] lg:max-h-[15vh] lg:max-w-[460px] w-auto object-contain object-left drop-shadow-[0_10px_28px_rgba(0,0,0,0.85)]"
                       />
                     )
                   ) : (
-                    <h1 className="text-4xl md:text-5xl font-black tracking-tight text-white drop-shadow-[0_6px_24px_rgba(0,0,0,0.8)] line-clamp-2">
+                    <h1 className="text-xl sm:text-2xl lg:text-5xl font-black tracking-tight text-white drop-shadow-[0_6px_24px_rgba(0,0,0,0.8)] line-clamp-1 lg:line-clamp-2">
                       {selectedGame.title}
                     </h1>
                   )}
                 </div>
 
                 {/* Clean Single-Line Identity Pills (Platforms, Installed, Status, Year) */}
-                <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-white/85 mb-2">
-                  <span className="px-2.5 py-1 rounded-full bg-white/12 border border-white/15 backdrop-blur-md flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5 lg:gap-2 text-[10px] lg:text-xs font-semibold text-white/85 mb-1 lg:mb-2">
+                  <span className="px-2 py-0.5 lg:px-2.5 lg:py-1 rounded-full bg-white/12 border border-white/15 backdrop-blur-md flex items-center gap-1 lg:gap-1.5">
                     {selectedPlatformSources.map((src) => (
-                      <PlatformIcon key={src} platform={src} className="w-3.5 h-3.5" />
+                      <PlatformIcon key={src} platform={src} className="w-3 h-3 lg:w-3.5 lg:h-3.5" />
                     ))}
                     <span>{selectedGame.source}</span>
                   </span>
 
                   {selectedHasInstalled ? (
-                    <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-200 flex items-center gap-1">
-                      <HardDrive className="w-3 h-3" />
+                    <span className="px-2 py-0.5 lg:px-2.5 lg:py-1 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-200 flex items-center gap-1">
+                      <HardDrive className="w-2.5 h-2.5 lg:w-3 lg:h-3" />
                       Installed
                       {selectedGame.size_on_disk
                         ? ` • ${formatFileSize(selectedGame.size_on_disk)}`
                         : ""}
                     </span>
                   ) : (
-                    <span className="px-2.5 py-1 rounded-full bg-white/8 border border-white/10 text-white/60 flex items-center gap-1">
-                      <Cloud className="w-3 h-3" />
+                    <span className="px-2 py-0.5 lg:px-2.5 lg:py-1 rounded-full bg-white/8 border border-white/10 text-white/60 flex items-center gap-1">
+                      <Cloud className="w-2.5 h-2.5 lg:w-3 lg:h-3" />
                       Not Installed
                     </span>
                   )}
 
                   {selectedEffectiveStatus && (
                     <span
-                      className={`px-2.5 py-1 rounded-full border flex items-center gap-1 ${selectedEffectiveStatus.badgeClass}`}
+                      className={`px-2 py-0.5 lg:px-2.5 lg:py-1 rounded-full border flex items-center gap-1 ${selectedEffectiveStatus.badgeClass}`}
                     >
                       {renderStatusIcon(selectedEffectiveStatus.iconName)}
                       <span>{selectedEffectiveStatus.status}</span>
@@ -1313,14 +1545,14 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
                   )}
 
                   {selectedReleaseYear && (
-                    <span className="px-2.5 py-1 rounded-full bg-black/40 border border-white/10 font-mono">
+                    <span className="px-2 py-0.5 lg:px-2.5 lg:py-1 rounded-full bg-black/40 border border-white/10 font-mono">
                       {selectedReleaseYear}
                     </span>
                   )}
                 </div>
 
-                {/* Secondary Metadata Line: Developer, Scores & Genres */}
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-white/65 mb-2.5">
+                {/* Secondary Metadata Line (Desktop lg+ full line; compact inline telemetry below handles < lg) */}
+                <div className="hidden lg:flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-white/65 mb-2.5">
                   {selectedGame.developer && (
                     <span className="font-semibold text-white/85 flex items-center gap-1">
                       <User className="w-3 h-3 text-white/50" />
@@ -1359,17 +1591,48 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
                 </div>
 
                 {selectedGame.description && (
-                  <p className="text-sm text-white/75 line-clamp-2 max-w-2xl leading-relaxed mb-3.5">
+                  <p className="hidden lg:block text-sm text-white/75 line-clamp-2 max-w-2xl leading-relaxed mb-3.5">
                     {stripHtml(selectedGame.description)}
                   </p>
                 )}
 
-                {/* Console Telemetry Strip: Playtime, Achievements & HowLongToBeat */}
+                {/* Compact (< lg) Single-Line Telemetry Strip (Zero vertical overflow!) */}
+                {(selectedGame.playtime_seconds > 0 ||
+                  (selectedAchSummary && selectedAchSummary.total_achievements > 0) ||
+                  selectedHltbShort) && (
+                  <div className="lg:hidden flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-semibold text-white/85 mb-2">
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="w-3 h-3 text-sky-300" />
+                      <span className="tabular-nums">{formatPlaytime(selectedGame.playtime_seconds)}</span>
+                    </span>
+                    {selectedAchSummary && selectedAchSummary.total_achievements > 0 && (
+                      <span className="inline-flex items-center gap-1 text-amber-200">
+                        <Trophy className="w-3 h-3 text-amber-400" />
+                        <span className="tabular-nums">
+                          {selectedAchSummary.unlocked_achievements}/{selectedAchSummary.total_achievements}
+                        </span>
+                      </span>
+                    )}
+                    {selectedHltbShort && (
+                      <span className="inline-flex items-center gap-1 text-cyan-200">
+                        <Sparkles className="w-3 h-3 text-cyan-300" />
+                        <span className="font-mono">{selectedHltbShort}</span>
+                      </span>
+                    )}
+                    {selectedGame.developer && (
+                      <span className="text-white/55 truncate max-w-[180px]">
+                        • {selectedGame.developer}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {/* Desktop (lg+) Console Telemetry Strip: Playtime, Achievements & HowLongToBeat */}
                 {(selectedGame.playtime_seconds > 0 ||
                   selectedLastPlayed ||
                   (selectedAchSummary && selectedAchSummary.total_achievements > 0) ||
                   selectedHltbShort) && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 max-w-2xl mb-4">
+                  <div className="hidden lg:grid grid-cols-3 gap-2.5 max-w-2xl mb-4">
                     {/* Playtime Card */}
                     <div className="console-diagonal-surface rounded-xl bg-black/40 border border-white/10 backdrop-blur-xl px-3.5 py-2.5 flex flex-col justify-between">
                       <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-white/45 font-bold">
@@ -1465,12 +1728,12 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
                 )}
 
                 {/* Quick Action Row */}
-                <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2 lg:gap-3">
                   <button
                     type="button"
                     onClick={() => triggerPrimaryPlay(selectedGame)}
                     disabled={!!isSelectedRunning || !!isSelectedLaunching}
-                    className="px-7 py-3 rounded-full font-bold text-sm flex items-center space-x-2.5 transition-all cursor-pointer shadow-xl hover:scale-[1.03] disabled:opacity-70"
+                    className="px-4 py-1.5 lg:px-7 lg:py-3 rounded-full font-bold text-xs lg:text-sm flex items-center space-x-2 lg:space-x-2.5 transition-all cursor-pointer shadow-xl hover:scale-[1.03] disabled:opacity-70"
                     style={{
                       backgroundColor: isSelectedRunning
                         ? "#10b981"
@@ -1479,9 +1742,9 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
                     }}
                   >
                     {selectedHasInstalled ? (
-                      <Play className="w-4 h-4 fill-current" />
+                      <Play className="w-3.5 h-3.5 lg:w-4 lg:h-4 fill-current" />
                     ) : (
-                      <Download className="w-4 h-4" />
+                      <Download className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
                     )}
                     <span>
                       {isSelectedRunning
@@ -1500,9 +1763,9 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
                       playConfirm();
                       onOpenDetails(selectedGame);
                     }}
-                    className="px-5 py-3 rounded-full bg-white/12 hover:bg-white/20 border border-white/15 backdrop-blur-xl text-sm font-semibold text-white flex items-center space-x-2 transition-all cursor-pointer"
+                    className="px-3.5 py-1.5 lg:px-5 lg:py-3 rounded-full bg-white/12 hover:bg-white/20 border border-white/15 backdrop-blur-xl text-xs lg:text-sm font-semibold text-white flex items-center space-x-1.5 lg:space-x-2 transition-all cursor-pointer"
                   >
-                    <Info className="w-4 h-4" />
+                    <Info className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
                     <span>Game Details</span>
                   </button>
 
@@ -1512,10 +1775,10 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
                       playConfirm();
                       onOpenGameOptions(selectedGame);
                     }}
-                    className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 backdrop-blur-xl flex items-center justify-center text-white transition-all cursor-pointer"
+                    className="w-8 h-8 lg:w-11 lg:h-11 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 backdrop-blur-xl flex items-center justify-center text-white transition-all cursor-pointer"
                     title="Game Options"
                   >
-                    <MoreHorizontal className="w-5 h-5" />
+                    <MoreHorizontal className="w-4 h-4 lg:w-5 lg:h-5" />
                   </button>
                 </div>
               </div>
@@ -1523,14 +1786,14 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
 
             {/* LOWER HORIZONTAL COVER CAROUSEL (Zero Clipping!) */}
             <div className="shrink-0">
-              <div className="flex items-center justify-between mb-1 px-2">
-                <div className="text-xs font-semibold uppercase tracking-widest text-white/55">
+              <div className="flex items-center justify-between mb-0.5 lg:mb-1 px-1 lg:px-2">
+                <div className="text-[10px] lg:text-xs font-semibold uppercase tracking-widest text-white/55">
                   {presets.find((p) => p.id === activePreset)?.label || "Library"} •{" "}
                   <span className="text-white/85">
                     {selectedIndex + 1} / {visibleGames.length}
                   </span>
                 </div>
-                <div className="text-xs text-white/50 flex items-center gap-3">
+                <div className="text-[10px] lg:text-xs text-white/50 flex items-center gap-3">
                   <span>
                     Sort: <strong className="text-white/80">{activeSortLabel}</strong>{" "}
                     ({sortDirection === "asc" ? "Asc" : "Desc"})
@@ -1538,46 +1801,44 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
                 </div>
               </div>
 
-              {/* Negative horizontal margin + generous internal padding so scaled card rings/glows NEVER clip! */}
+              {/* Negative horizontal margin + internal padding so scaled card rings/glows NEVER clip! */}
               <div
                 ref={carouselContainerRef}
                 data-console-part="carousel"
-                className="-mx-4 flex items-end gap-5 overflow-x-auto no-scrollbar py-8 px-10 scroll-px-10 scroll-smooth"
+                onScroll={(e) => handleLoadMoreOnScroll("x", e.currentTarget)}
+                className="-mx-2 lg:-mx-4 flex items-end gap-3 lg:gap-5 overflow-x-auto no-scrollbar py-3 px-4 lg:py-8 lg:px-10 scroll-px-4 lg:scroll-px-10"
               >
-                {visibleGames.map((game, idx) => renderAnimatedCard(game, idx, true))}
+                {renderedGames.map((game, idx) => renderAnimatedCard(game, idx, true))}
               </div>
             </div>
           </div>
         ) : (
           /* EXPANDED CONSOLE SPLIT GRID VIEW (Left 2:3 Animated Grid + Right Live Metadata Details Panel, NO Useless Play Button!) */
-          <div className="flex-1 min-h-0 flex gap-6 pt-1">
+          <div className="flex-1 min-h-0 flex gap-4 lg:gap-6 pt-1">
             {/* LEFT: 2:3 Animated Steam Cover Grid */}
             <div className="flex-1 min-w-0 flex flex-col min-h-0">
-              <div className="flex items-center justify-between pb-2 px-1 shrink-0">
-                <div className="text-xs font-semibold uppercase tracking-widest text-white/55">
+              <div className="flex items-center justify-between pb-1.5 lg:pb-2 px-1 shrink-0">
+                <div className="text-[10px] lg:text-xs font-semibold uppercase tracking-widest text-white/55">
                   {presets.find((p) => p.id === activePreset)?.label || "Library"} •{" "}
                   <span className="text-white/85">
                     {selectedIndex + 1} / {visibleGames.length}
                   </span>
                 </div>
-                <div className="text-xs text-white/55">
+                <div className="text-[10px] lg:text-xs text-white/55">
                   {activeSortLabel} ({sortDirection === "asc" ? "↑" : "↓"})
                 </div>
               </div>
 
               <div
                 data-console-part="grid"
-                className="flex-1 min-h-0 overflow-y-auto pr-2 pb-6"
+                onScroll={(e) => handleLoadMoreOnScroll("y", e.currentTarget)}
+                className="flex-1 min-h-0 overflow-y-auto pr-1 lg:pr-2 pb-4 lg:pb-6"
               >
                 <div
                   ref={gridContainerRef}
-                  className="grid gap-4 p-2"
-                  style={{
-                    gridTemplateColumns:
-                      "repeat(auto-fill, minmax(152px, 1fr))",
-                  }}
+                  className="console-grid-cards grid gap-2.5 lg:gap-4 p-1 lg:p-2"
                 >
-                  {visibleGames.map((game, idx) => renderAnimatedCard(game, idx, false))}
+                  {renderedGames.map((game, idx) => renderAnimatedCard(game, idx, false))}
                 </div>
               </div>
             </div>
@@ -1859,12 +2120,14 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
           </div>
         )}
 
-        {/* BOTTOM CONSOLE ACTION BAR (Centered in Safe Zone) */}
+        {/* BOTTOM CONSOLE ACTION BAR (Centered in Safe Zone — compact on < lg, hidden on touch when no controller active) */}
         <footer
           data-console-part="hud"
-          className="shrink-0 pt-1.5 flex items-center justify-center"
+          className={`shrink-0 pt-0.5 lg:pt-1.5 items-center justify-center ${
+            isControllerActive ? "flex" : "hidden lg:flex"
+          }`}
         >
-          <div className="inline-flex flex-wrap items-center justify-center gap-x-5 gap-y-1.5 px-5 py-2 rounded-full bg-black/55 border border-white/10 backdrop-blur-xl text-xs text-white/80">
+          <div className="inline-flex flex-wrap items-center justify-center gap-x-3 gap-y-1 px-3 py-1 lg:gap-x-5 lg:gap-y-1.5 lg:px-5 lg:py-2 rounded-full bg-black/55 border border-white/10 backdrop-blur-xl text-[10px] lg:text-xs text-white/80">
             <span className="flex items-center gap-1.5">
               {isControllerActive ? (
                 <ControllerGlyph

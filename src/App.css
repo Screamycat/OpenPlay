@@ -9,8 +9,11 @@
     --bg-hover: rgba(255, 255, 255, 0.08);
     --accent: #783efe;
     --app-accent-color: #783efe;
+    --app-accent-rgb: 120, 62, 254;
     --app-panel-tint: #0e0e11;
+    --app-panel-tint-rgb: 14, 14, 17;
     --modal-backdrop-opacity: 45%;
+    --modal-backdrop-alpha: 0.45;
     --modal-backdrop-blur: 8px;
     --border-color: rgba(255, 255, 255, 0.08);
     --text-primary: #f8fafc;
@@ -29,9 +32,11 @@
     --theme-border-color-subtle: rgba(255, 255, 255, 0.04);
   }
 
-  /* Dynamic Theme Classes driven by user config */
+  /* Dynamic Theme Classes driven by user config.
+   * Uses RGB tuple vars with rgba() so Chromium 109 (Android WebView) never receives
+   * LightningCSS's auto-generated opaque `var(--app-accent-color)` fallback for color-mix(). */
   .theme-panel-surface {
-    background-color: color-mix(in srgb, var(--app-panel-tint, #0e0e11) 92%, transparent) !important;
+    background-color: rgba(var(--app-panel-tint-rgb, 14, 14, 17), 0.92) !important;
   }
 
   .theme-panel-solid {
@@ -39,13 +44,13 @@
   }
 
   .theme-modal-backdrop {
-    background-color: color-mix(in srgb, #000000 var(--modal-backdrop-opacity, 45%), transparent) !important;
+    background-color: rgba(0, 0, 0, var(--modal-backdrop-alpha, 0.45)) !important;
     backdrop-filter: blur(var(--modal-backdrop-blur, 8px)) !important;
     -webkit-backdrop-filter: blur(var(--modal-backdrop-blur, 8px)) !important;
   }
 
   .theme-modal-container {
-    background-color: color-mix(in srgb, var(--app-panel-tint, #0e0e11) 97%, transparent) !important;
+    background-color: rgba(var(--app-panel-tint-rgb, 14, 14, 17), 0.97) !important;
     border: 1px solid var(--theme-border-color, rgba(255, 255, 255, 0.1)) !important;
     box-shadow: 0 20px 60px rgba(0, 0, 0, 0.85) !important;
   }
@@ -89,28 +94,28 @@
   }
 
   .theme-accent-subtle-bg {
-    background-color: color-mix(in srgb, var(--app-accent-color, #783efe) 16%, transparent) !important;
+    background-color: rgba(var(--app-accent-rgb, 120, 62, 254), 0.16) !important;
   }
 
   .theme-accent-subtle-border {
-    border-color: color-mix(in srgb, var(--app-accent-color, #783efe) 30%, transparent) !important;
+    border-color: rgba(var(--app-accent-rgb, 120, 62, 254), 0.32) !important;
   }
 
   .theme-accent-pill {
-    background-color: color-mix(in srgb, var(--app-accent-color, #783efe) 18%, transparent) !important;
-    border-color: color-mix(in srgb, var(--app-accent-color, #783efe) 35%, transparent) !important;
+    background-color: rgba(var(--app-accent-rgb, 120, 62, 254), 0.18) !important;
+    border-color: rgba(var(--app-accent-rgb, 120, 62, 254), 0.35) !important;
     color: var(--app-accent-color, #783efe) !important;
   }
 
   .theme-accent-btn {
     background-color: var(--app-accent-color, #783efe) !important;
     color: #ffffff !important;
-    box-shadow: 0 4px 14px 0 color-mix(in srgb, var(--app-accent-color, #783efe) 30%, transparent);
+    box-shadow: 0 4px 14px 0 rgba(var(--app-accent-rgb, 120, 62, 254), 0.32);
     transition: all 0.15s ease;
   }
   .theme-accent-btn:hover {
     filter: brightness(1.12);
-    box-shadow: 0 6px 20px 0 color-mix(in srgb, var(--app-accent-color, #783efe) 45%, transparent);
+    box-shadow: 0 6px 20px 0 rgba(var(--app-accent-rgb, 120, 62, 254), 0.45);
   }
   .theme-accent-btn:active {
     filter: brightness(0.95);
@@ -121,15 +126,64 @@
   .theme-accent-focus:focus-visible {
     outline: none !important;
     border-color: var(--app-accent-color, #783efe) !important;
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent-color, #783efe) 35%, transparent) !important;
+    box-shadow: 0 0 0 2px rgba(var(--app-accent-rgb, 120, 62, 254), 0.35) !important;
   }
 
   .theme-accent-ring {
-    --tw-ring-color: color-mix(in srgb, var(--app-accent-color, #783efe) 50%, transparent) !important;
+    --tw-ring-color: rgba(var(--app-accent-rgb, 120, 62, 254), 0.5) !important;
   }
 
   .theme-accent-glow {
-    box-shadow: 0 0 16px color-mix(in srgb, var(--app-accent-color, #783efe) 35%, transparent) !important;
+    box-shadow: 0 0 16px rgba(var(--app-accent-rgb, 120, 62, 254), 0.35) !important;
+  }
+
+  .openplay-icon-white {
+    filter: brightness(0) invert(1) drop-shadow(0 0 6px rgba(168, 85, 247, 0.45));
+  }
+
+  /* Explicit filter utility compatible with Chromium 109+ (Tailwind v4 composed filter vars fail on Chrome <111) */
+  .cover-uninstalled {
+    filter: grayscale(100%) brightness(0.75);
+    -webkit-filter: grayscale(100%) brightness(0.75);
+  }
+
+  .console-cover-uninstalled {
+    filter: grayscale(65%) brightness(0.8);
+    -webkit-filter: grayscale(65%) brightness(0.8);
+  }
+
+  .console-cover-uninstalled-selected {
+    filter: grayscale(25%);
+    -webkit-filter: grayscale(25%);
+  }
+
+  @keyframes bgTaskIndeterminate {
+    0% {
+      transform: translateX(-120%);
+    }
+    100% {
+      transform: translateX(300%);
+    }
+  }
+
+  .bg-task-indeterminate {
+    animation: bgTaskIndeterminate 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+
+  /* Responsive Console Mode card sizing: compact on handheld/phone (< 1024px), theme-driven on Desktop/TV (>= 1024px) */
+  .console-carousel-card {
+    width: 102px;
+  }
+  .console-grid-cards {
+    grid-template-columns: repeat(auto-fill, minmax(108px, 1fr));
+  }
+  @media (min-width: 1024px) {
+    .console-carousel-card {
+      width: var(--console-card-width, 192px);
+    }
+    .console-grid-cards {
+      grid-template-columns: repeat(auto-fill, minmax(152px, 1fr));
+    }
   }
 
   body {
@@ -391,18 +445,36 @@ html[data-controller-mode="true"] .poster-zoom-slider {
     box-shadow:
       0 0 0 2px #ffffff,
       0 0 0 4px var(--app-accent-color, #783efe),
-      0 0 22px color-mix(in srgb, var(--app-accent-color, #783efe) 85%, transparent);
+      0 0 20px var(--app-accent-color, #783efe);
   }
   50% {
     box-shadow:
       0 0 0 2px #ffffff,
       0 0 0 5px var(--app-accent-color, #783efe),
-      0 0 32px color-mix(in srgb, var(--app-accent-color, #783efe) 95%, transparent);
+      0 0 30px var(--app-accent-color, #783efe);
   }
+}
+
+/* Suppress native browser/Android WebView orange focus outlines during gamepad navigation
+   and inside Console Mode (OpenPlay draws its own accent-matched focus indicators). */
+html[data-controller-mode="true"] button:focus,
+html[data-controller-mode="true"] button:focus-visible,
+html[data-controller-mode="true"] a:focus,
+html[data-controller-mode="true"] a:focus-visible,
+html[data-controller-mode="true"] [tabindex]:focus,
+html[data-controller-mode="true"] [tabindex]:focus-visible,
+[data-console-part="root"] button:focus,
+[data-console-part="root"] button:focus-visible {
+  outline: none !important;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html[data-controller-mode="true"] [data-gamepad-focused="true"] {
   outline: none !important;
+  box-shadow:
+    0 0 0 2px #ffffff,
+    0 0 0 4px var(--app-accent-color, #783efe),
+    0 0 20px var(--app-accent-color, #783efe) !important;
   position: relative;
   z-index: 35 !important;
   animation: controllerFocusPulse 2s ease-in-out infinite !important;
@@ -412,6 +484,10 @@ html[data-controller-mode="true"] [data-gamepad-card-focused="true"] {
   z-index: 25 !important;
   transform: scale(1.035);
   opacity: 1 !important;
+  box-shadow:
+    0 0 0 2px #ffffff,
+    0 0 0 4px var(--app-accent-color, #783efe),
+    0 0 20px var(--app-accent-color, #783efe) !important;
   animation: controllerFocusPulse 2s ease-in-out infinite !important;
 }
 
@@ -420,6 +496,24 @@ html[data-controller-mode="true"] [data-gamepad-card-focused="true"] .card-shine
   transform: translate3d(100%, 100%, 0);
   opacity: 1;
   transition: transform 1.4s cubic-bezier(0.35, 0, 0.15, 1), opacity 0.4s ease;
+}
+
+/* Android Handheld Thermal & GPU Power Optimization (Desktop PC untouched):
+   1. Replace 120Hz CPU/GPU box-shadow repaint pulse with a crisp static glow ring.
+   2. Disable stacked per-frame backdrop-filter Gaussian blurs over live video (eliminates
+      680 MHz Adreno GPU spikes & fan spin while keeping sleek dark translucent surfaces). */
+html[data-platform="android"] [data-gamepad-focused="true"],
+html[data-platform="android"] [data-gamepad-card-focused="true"] {
+  animation: none !important;
+}
+
+html[data-platform="android"] .console-ambient-mesh {
+  animation: none !important;
+}
+
+html[data-platform="android"] [class*="backdrop-blur"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 /* Zero-GPU In-Game Hibernate: pause all animations and heavy blur passes while a game is running */

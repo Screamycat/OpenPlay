@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "./utils/ipc";
+import { getCurrentWindow, getAndroidBridge, isAndroidPlatform } from "./utils/ipc";
+import { getPrimaryPlayActionForCurrentOs } from "./utils/playActions";
 import { listen } from "@tauri-apps/api/event";
 import { Game, GameTrailer } from "./types/game";
 import { LibraryIntegration } from "./types/integration";
@@ -26,6 +27,7 @@ import { LibraryManagerModal, CategoryTab } from "./components/LibraryManagerMod
 import { GameContextMenu } from "./components/GameContextMenu";
 import { SteamGridDBModal } from "./components/SteamGridDBModal";
 import { TrailerModal } from "./components/TrailerModal";
+import { setDefaultTrailerVolume } from "./components/VideoPlayer";
 import { SaveManagerModal } from "./components/SaveManagerModal";
 import { NewerCloudSaveModal } from "./components/NewerCloudSaveModal";
 import { CloudSaveSnapshot, PreLaunchSaveCheck } from "./types/saves";
@@ -33,8 +35,9 @@ import { DynamicBackground } from "./components/DynamicBackground";
 import { AchievementHunterHub } from "./components/AchievementHunterHub";
 import { HunterProfile } from "./types/achievement";
 import { mergeDuplicateGames, findMergeCandidate } from "./utils/merger";
-import { Gamepad2, Loader2, Sparkles, RefreshCw } from "lucide-react";
-import { resolveImageSrc } from "./utils/image";
+import { Gamepad2, Loader2, Sparkles } from "lucide-react";
+import { BackgroundTaskPill } from "./components/BackgroundTaskPill";
+import { resolveImageSrc, resolveStaticImageSrc } from "./utils/image";
 import { parseLastPlayedMs } from "./utils/date";
 import { applyTheme, removeCustomTheme } from "./utils/themeEngine";
 import { ThemeInfo, ThemeMode } from "./types/themes";
@@ -93,6 +96,19 @@ export function App() {
 
   const [searchQuery, setSearchQuery] = useState("");
   const [viewMode, setViewMode] = useState<ViewMode>("split");
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1920
+  );
+  useEffect(() => {
+    if (isAndroidPlatform()) {
+      document.documentElement.dataset.platform = "android";
+    }
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize, { passive: true });
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const isPortraitCompact = viewportWidth < 640;
+  const isCompactLandscape = viewportWidth >= 640 && viewportWidth < 1100;
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [sortBy, setSortBy] = useState<SortOption>("playtime");
@@ -136,14 +152,34 @@ export function App() {
 
   // Apply user-configured theme accent, panel tint, and modal backdrop to document CSS variables
   useEffect(() => {
+    const hexToRgbTuple = (hex: string, fallback: string): string => {
+      const cleaned = hex.trim().replace(/^#/, "");
+      const full =
+        cleaned.length === 3
+          ? cleaned
+              .split("")
+              .map((c) => c + c)
+              .join("")
+          : cleaned;
+      if (!/^[0-9a-fA-F]{6}$/.test(full)) return fallback;
+      const r = parseInt(full.slice(0, 2), 16);
+      const g = parseInt(full.slice(2, 4), 16);
+      const b = parseInt(full.slice(4, 6), 16);
+      return `${r}, ${g}, ${b}`;
+    };
+
     const accent = appConfig.accent_color || "#783efe";
     const tint = appConfig.panel_tint || "#0e0e11";
-    const modalOpacity = `${Math.round((appConfig.modal_backdrop_opacity ?? 0.45) * 100)}%`;
+    const modalAlpha = appConfig.modal_backdrop_opacity ?? 0.45;
+    const modalOpacity = `${Math.round(modalAlpha * 100)}%`;
     const modalBlur = `${appConfig.modal_backdrop_blur ?? 8}px`;
     document.documentElement.style.setProperty("--app-accent-color", accent);
+    document.documentElement.style.setProperty("--app-accent-rgb", hexToRgbTuple(accent, "120, 62, 254"));
     document.documentElement.style.setProperty("--app-panel-tint", tint);
+    document.documentElement.style.setProperty("--app-panel-tint-rgb", hexToRgbTuple(tint, "14, 14, 17"));
     document.documentElement.style.setProperty("--accent", accent);
     document.documentElement.style.setProperty("--modal-backdrop-opacity", modalOpacity);
+    document.documentElement.style.setProperty("--modal-backdrop-alpha", String(modalAlpha));
     document.documentElement.style.setProperty("--modal-backdrop-blur", modalBlur);
   }, [
     appConfig.accent_color,
@@ -190,8 +226,17 @@ export function App() {
     appConfigRef.current = appConfig;
   }, [appConfig]);
 
-  const enterConsoleMode = useCallback(async (displayIdOverride?: string | null) => {
+  const [skipConsoleIntro, setSkipConsoleIntro] = useState(false);
+  const [consoleStage, setConsoleStage] = useState<"splash" | "profile" | "home" | "details">("splash");
+
+  const enterConsoleMode = useCallback(async (displayIdOverride?: string | null, opts?: { skipIntro?: boolean }) => {
     if (isConsoleModeRef.current) return;
+    setSkipConsoleIntro(Boolean(opts?.skipIntro));
+    if (opts?.skipIntro) {
+      setConsoleStage("home");
+    } else {
+      setConsoleStage(appConfigRef.current.console_boot_splash_enabled !== false ? "splash" : appConfigRef.current.console_auto_sign_in ? "home" : "profile");
+    }
     setIsDrawerOpen(false);
     setContextMenu(null);
     try {
@@ -216,6 +261,10 @@ export function App() {
 
   const exitConsoleMode = useCallback(async () => {
     if (!isConsoleModeRef.current) return;
+    try {
+      localStorage.removeItem("openplay_console_session_active");
+    } catch {}
+    setSkipConsoleIntro(false);
     setIsConsoleMode(false);
     setIsHunterHubOpen(false);
     try {
@@ -288,6 +337,12 @@ export function App() {
     return saved ? Number(saved) : 108;
   });
 
+  // Compact/mobile column count (6 = smallest posters, 1 = largest posters; stored locally so it never alters Desktop PC zoom)
+  const [compactGridCols, setCompactGridCols] = useState(() => {
+    const saved = Number(localStorage.getItem("openplay_compact_grid_cols"));
+    return Number.isFinite(saved) && saved >= 1 && saved <= 6 ? Math.round(saved) : 3;
+  });
+
   // Fixed grid width proportion (defaults to 52% for 7 vertical columns)
   const [gridWidthPercent, setGridWidthPercent] = useState(() => {
     const saved = localStorage.getItem("openplay_grid_width");
@@ -298,7 +353,6 @@ export function App() {
   const [isScanning, setIsScanning] = useState(false);
   const [isSyncingMetadata, setIsSyncingMetadata] = useState(false);
   const [isFullRefreshing, setIsFullRefreshing] = useState(false);
-  const [fullRefreshProgress, setFullRefreshProgress] = useState<FullRefreshProgress | null>(null);
   const [isLaunchingId, setIsLaunchingId] = useState<string | null>(null);
   const [runningGameIds, setRunningGameIds] = useState<string[]>([]);
   const [isFetchingMetaId, setIsFetchingMetaId] = useState<string | null>(null);
@@ -309,6 +363,10 @@ export function App() {
   useEffect(() => {
     minimizeOnLaunchRef.current = Boolean(appConfig.minimize_on_game_launch);
   }, [appConfig.minimize_on_game_launch]);
+
+  useEffect(() => {
+    setDefaultTrailerVolume(appConfig.trailer_volume ?? 50);
+  }, [appConfig.trailer_volume]);
 
   // Modals & Drawers
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
@@ -412,6 +470,16 @@ export function App() {
   const handleCardWidthChange = (val: number) => {
     setCardWidth(val);
     localStorage.setItem("openplay_card_width", String(val));
+  };
+
+  // Maps slider level 1 (min/smallest = 6 cols) .. 6 (max/largest = 1 col)
+  const handleCompactZoomChange = (zoomLevel: number) => {
+    const clampedLevel = Math.max(1, Math.min(6, Math.round(zoomLevel)));
+    const nextCols = 7 - clampedLevel;
+    setCompactGridCols(nextCols);
+    try {
+      localStorage.setItem("openplay_compact_grid_cols", String(nextCols));
+    } catch {}
   };
 
   // Stream games from SQLite in lean pages (omitting heavy detail-only columns like
@@ -597,8 +665,14 @@ export function App() {
 
       // 4. Background library sync is handled by backend background worker (sync_on_startup)
 
-      // 5. Load Hunter Stats for TopNav trophy pill
-      loadHunterStats().catch(() => {});
+      // 5. Load Hunter Stats for TopNav trophy pill (deferred slightly on Android to keep first frame instant)
+      if (isAndroidPlatform()) {
+        window.setTimeout(() => {
+          loadHunterStats().catch(() => {});
+        }, 900);
+      } else {
+        loadHunterStats().catch(() => {});
+      }
     } catch (err) {
       console.error("Failed to load initial data:", err);
     } finally {
@@ -657,16 +731,18 @@ export function App() {
   useEffect(() => {
     loadInitialData();
 
-    // Passive background check for application updates on launch
-    invoke<UpdateCheckResult>("check_for_app_updates")
-      .then((res) => {
-        if (res && res.is_update_available) {
-          setAvailableUpdate(res);
-        }
-      })
-      .catch((err) => {
-        console.warn("Background update check skipped:", err);
-      });
+    // Passive background check for desktop application updates on launch (not applicable to Android APK)
+    if (!isAndroidPlatform()) {
+      invoke<UpdateCheckResult>("check_for_app_updates")
+        .then((res) => {
+          if (res && res.is_update_available) {
+            setAvailableUpdate(res);
+          }
+        })
+        .catch((err) => {
+          console.warn("Background update check skipped:", err);
+        });
+    }
 
     const unlistenLaunched = listen<{ id: string; last_played: string } | string>(
       "game-launched",
@@ -832,6 +908,7 @@ export function App() {
 
         const list = await fetchGamesPaginated();
         setGames(list);
+        await loadHunterStats();
 
         await applyActiveThemeForMode(isConsoleModeRef.current ? "console" : "desktop");
 
@@ -861,14 +938,12 @@ export function App() {
       }
     });
 
-    // Listen for Full Library Refresh progress
+    // Listen for Full Library Refresh completion state
     const unlistenProgress = listen<FullRefreshProgress>("full-refresh-progress", (event) => {
-      setFullRefreshProgress(event.payload);
-      if (event.payload.phase === "completed") {
+      if (event.payload.phase === "completed" || event.payload.phase === "error") {
         setTimeout(() => {
-          setFullRefreshProgress(null);
           setIsFullRefreshing(false);
-        }, 3000);
+        }, 2500);
       }
     });
 
@@ -973,6 +1048,8 @@ export function App() {
     if (isLoading) return;
 
     const LIVE_PULSE_COOLDOWN_MS = 15 * 60 * 1000;
+    const LOCAL_INSTALL_CHECK_COOLDOWN_MS = 45 * 1000;
+    let lastLocalInstallCheck = 0;
 
     const pulseLivePlaytimes = async () => {
       const now = Date.now();
@@ -982,6 +1059,17 @@ export function App() {
         await invoke<number>("sync_live_playtimes");
       } catch (e) {
         // Non-fatal silent background pulse
+      }
+    };
+
+    const pulseLocalInstallStatus = async () => {
+      const now = Date.now();
+      if (now - lastLocalInstallCheck < LOCAL_INSTALL_CHECK_COOLDOWN_MS) return;
+      lastLocalInstallCheck = now;
+      try {
+        await invoke<number>("sync_local_install_status");
+      } catch (e) {
+        // Non-fatal silent local manifest check
       }
     };
 
@@ -1006,6 +1094,7 @@ export function App() {
     const handleWindowFocus = () => {
       if (document.visibilityState === "visible") {
         pulseLivePlaytimes();
+        pulseLocalInstallStatus();
       }
     };
 
@@ -1202,8 +1291,164 @@ export function App() {
     }
   };
 
+  // Resolve preferred Android PC/Steam runner (BanaNative/GameNative, DroidDeck, GameHub, Winlator)
+  const resolveAndroidSteamRunner = async (): Promise<string | null> => {
+    const android = getAndroidBridge();
+    if (!android) return null;
+    try {
+      const runners = await android.listInstalledSteamRunners();
+      if (!runners || runners.length === 0) return null;
+      const savedPkg = localStorage.getItem("openplay_android_steam_runner");
+      if (savedPkg && runners.some((r) => r.packageName === savedPkg)) {
+        return savedPkg;
+      }
+      return runners[0].packageName;
+    } catch {
+      return null;
+    }
+  };
+
+  // Launch a game natively on Android (supports Play Actions, Native APKs, Emulator ROMs/NUPs, or PC Runners)
+  const launchGameOnAndroid = async (target: Game, actionId?: string): Promise<string | null> => {
+    const android = getAndroidBridge();
+    if (!android) return null;
+
+    // 0. Resolve explicit Play Action (or OS-compatible Primary Play Action) first
+    const chosenAction = actionId
+      ? target.play_actions?.find((a) => a.id === actionId)
+      : getPrimaryPlayActionForCurrentOs(target.play_actions);
+
+    const effectiveExe = (chosenAction?.path || target.executable_path || "").trim();
+    const effectiveEmulatorId = chosenAction?.emulator_id || target.emulator_id;
+
+    // 1. Native Android APK (direct `android://<pkg>` from Play Action, Edit Game, or Android library)
+    if (effectiveExe.startsWith("android://") || (!chosenAction && target.source.toLowerCase() === "android")) {
+      const pkg = effectiveExe.startsWith("android://")
+        ? effectiveExe.slice("android://".length)
+        : (target.source_id || "").trim();
+      if (!pkg) {
+        throw new Error("Android package name is missing for this game.");
+      }
+      const res = await android.launchNativeApp(target.id, pkg);
+      if (!res?.ok) {
+        throw new Error(res?.error || `Could not launch Android app '${pkg}'`);
+      }
+      return res.packageName || pkg;
+    }
+
+    // 2. Emulated ROM / .nup
+    const isEmu =
+      Boolean(effectiveEmulatorId) ||
+      target.source.toLowerCase() === "emulation" ||
+      target.id.startsWith("rom_");
+    if (isEmu && effectiveExe) {
+      const consoles = await invoke<any[]>("get_configured_consoles").catch(() => []);
+      const matchedConsole =
+        consoles.find((c) => c.id === effectiveEmulatorId) ||
+        consoles.find(
+          (c) =>
+            c.executable_path?.startsWith("android://") &&
+            target.platforms?.some((p) => {
+              const pl = p.toLowerCase();
+              const cl = (c.name || "").toLowerCase();
+              const plS2 = pl.includes("switch 2") || pl.includes("switch2");
+              const clS2 = cl.includes("switch 2") || cl.includes("switch2");
+              if (plS2 !== clS2) return false;
+              return pl.includes(cl) || cl.includes(pl);
+            })
+        );
+      let emuPkg = matchedConsole?.executable_path?.startsWith("android://")
+        ? matchedConsole.executable_path
+        : "";
+      const coreName = matchedConsole?.core_name || "";
+
+      if (!emuPkg) {
+        const installedEmus = await android.listInstalledEmulators().catch(() => []);
+        const platStr = (target.platforms || []).join(" ").toLowerCase();
+        const isS2 = platStr.includes("switch 2") || platStr.includes("switch2");
+        const autoEmu = installedEmus.find((e) =>
+          e.platforms.some((p) => {
+            const pl = p.toLowerCase();
+            const plS2 = pl.includes("switch 2") || pl.includes("switch2");
+            if (isS2 !== plS2) return false;
+            return platStr.includes(pl) || pl.includes(platStr);
+          })
+        );
+        if (autoEmu) emuPkg = autoEmu.executablePath;
+      }
+
+      if (!emuPkg) {
+        throw new Error(
+          "No Android emulator is linked for this console. Configure one in Library Manager → Emulators & Consoles."
+        );
+      }
+
+      const res = await android.launchEmulatorRom(target.id, emuPkg, effectiveExe, coreName);
+      if (!res?.ok) {
+        throw new Error(res?.error || "Failed to launch ROM in Android emulator.");
+      }
+      return res.packageName || emuPkg;
+    }
+
+    // 3. Steam / GOG / Epic / PC Game via installed Android PC Runner (DroidDeck / BanaNative / GameHub / Winlator)
+    const srcLower = target.source.toLowerCase();
+    const isDirectPcStore = [
+      "steam",
+      "gog",
+      "epic",
+      "amazon",
+      "ea app",
+      "ea",
+      "ubisoft connect",
+      "ubisoft",
+      "battle.net",
+      "battlenet",
+      "local",
+      "manual",
+    ].includes(srcLower);
+    const steamSib =
+      srcLower === "steam"
+        ? target
+        : !isDirectPcStore
+        ? target.sibling_games?.find((s) => s.source.toLowerCase() === "steam")
+        : undefined;
+    if (isDirectPcStore || steamSib) {
+      const runnerPkg = await resolveAndroidSteamRunner();
+      if (!runnerPkg) {
+        throw new Error(
+          "No Android PC runner (DroidDeck, BanaNative, GameHub, or Winlator) was found on this device."
+        );
+      }
+      const launchTarget = isDirectPcStore ? target : steamSib || target;
+      const res = await android.launchSteamRunner(
+        launchTarget.id,
+        runnerPkg,
+        launchTarget.source_id || "",
+        launchTarget.title,
+        launchTarget.source.toLowerCase(),
+        launchTarget.launch_arguments || ""
+      );
+      if (!res?.ok) {
+        throw new Error(res?.error || `Failed to launch via ${runnerPkg}`);
+      }
+      return res.packageName || runnerPkg;
+    }
+
+    throw new Error(`Launching '${target.source}' titles is not configured on Android yet.`);
+  };
+
   // Install Game (Delegates to native launcher / store protocol without modifying last_played)
   const handleInstallGame = async (game: Game) => {
+    if (isAndroidPlatform()) {
+      try {
+        const launched = await launchGameOnAndroid(game);
+        if (launched) return;
+      } catch (err: any) {
+        const msg = typeof err === "string" ? err : err?.message || "Could not open Android runner";
+        alert(msg);
+      }
+      return;
+    }
     try {
       await invoke("install_game", { gameId: game.id });
     } catch (err: any) {
@@ -1268,7 +1513,9 @@ export function App() {
 
       let res: string | void;
       try {
-        if (actionId && actionId.startsWith("plugin:")) {
+        if (isAndroidPlatform()) {
+          res = (await launchGameOnAndroid(target, actionId)) || "";
+        } else if (actionId && actionId.startsWith("plugin:")) {
           res = await pluginRuntime.executePlayAction(actionId, target);
         } else {
           res = await invoke<string>("launch_game", {
@@ -1289,6 +1536,24 @@ export function App() {
           )
         );
         throw launchErr;
+      }
+
+      // If backend routed an uninstalled game to install_game_core, it returns an empty string.
+      // Never leave an optimistic last_played date or running state behind in that case.
+      if (typeof res === "string" && res.trim() === "") {
+        setGames((prev) =>
+          prev.map((g) =>
+            g.id === target.id
+              ? {
+                  ...g,
+                  last_played: previousLastPlayed,
+                  played_on_other_device: previousPlayedOnOther,
+                }
+              : g
+          )
+        );
+        setIsLaunchingId((current) => (current === target.id ? null : current));
+        return;
       }
 
       if (typeof res === "string" && res.includes(":")) {
@@ -1571,13 +1836,13 @@ export function App() {
     }
   }, []);
 
-  // Always hydrate the full SQLite record before opening EditGameModal so lean summary rows
-  // can never overwrite description, screenshots, trailers, notes, or play_actions on save.
+  // Always fetch the fresh full SQLite record before opening EditGameModal so neither lean summary
+  // rows nor a stale pre-rescan LRU cache entry can hide or overwrite fresh play_actions / metadata.
   const handleOpenEditGame = useCallback(async (game: Game) => {
     try {
       const full =
-        hydratedGamesRef.current[game.id] ||
-        (await invoke<Game | null>("get_game_by_id", { gameId: game.id }));
+        (await invoke<Game | null>("get_game_by_id", { gameId: game.id })) ||
+        hydratedGamesRef.current[game.id];
       if (full) {
         setHydratedGames((prev) => ({ ...prev, [full.id]: full }));
         setEditingGame({ ...game, ...full });
@@ -2077,6 +2342,135 @@ export function App() {
 
   const selectedHeroUrl = resolveImageSrc(selectedGame?.background_image);
 
+  // Android dual-screen handheld Bottom Screen Showcase (ON by default, e.g. AYN Thor Screen-2)
+  const [bottomScreenEnabled, setBottomScreenEnabled] = useState<boolean>(
+    () => localStorage.getItem("openplay_android_bottom_screen") !== "0"
+  );
+  const [consoleFocusedGame, setConsoleFocusedGame] = useState<Game | null>(null);
+
+  useEffect(() => {
+    const onToggle = (e: Event) => {
+      const detail = (e as CustomEvent<{ enabled?: boolean }>).detail;
+      if (typeof detail?.enabled === "boolean") {
+        setBottomScreenEnabled(detail.enabled);
+      } else {
+        setBottomScreenEnabled(localStorage.getItem("openplay_android_bottom_screen") !== "0");
+      }
+    };
+    window.addEventListener("openplay-bottom-screen-toggle", onToggle);
+    return () => window.removeEventListener("openplay-bottom-screen-toggle", onToggle);
+  }, []);
+
+  const secondaryDisplayGame = isConsoleMode ? (consoleFocusedGame ?? selectedGame) : selectedGame;
+
+  useEffect(() => {
+    if (!isAndroidPlatform()) return;
+    const android = getAndroidBridge();
+    if (!android?.updateSecondaryDisplay) return;
+
+    const g = secondaryDisplayGame;
+    const siblings = g?.sibling_games || [];
+    const bgRaw =
+      g?.background_image ||
+      siblings.find((s) => !!s.background_image)?.background_image ||
+      g?.screenshots?.[0] ||
+      siblings.find((s) => (s.screenshots?.length || 0) > 0)?.screenshots?.[0] ||
+      g?.cover_image ||
+      siblings.find((s) => !!s.cover_image)?.cover_image ||
+      "";
+    const logoRaw =
+      g?.logo_image ||
+      siblings.find((s) => !!s.logo_image)?.logo_image ||
+      "";
+    const coverRaw =
+      g?.screenshots?.[0] ||
+      g?.cover_image ||
+      siblings.find((s) => !!s.cover_image)?.cover_image ||
+      "";
+
+    android
+      .updateSecondaryDisplay({
+        title: g?.title || "",
+        backgroundUrl: resolveStaticImageSrc(bgRaw) || "",
+        logoUrl: resolveStaticImageSrc(logoRaw) || "",
+        coverUrl: resolveStaticImageSrc(coverRaw) || "",
+        isConsoleMode,
+        consoleStage: isConsoleMode ? consoleStage : "desktop",
+        accentColorHex: appConfig.accent_color || "#8B5CF6",
+        enabled: bottomScreenEnabled,
+        oledOff: false,
+      })
+      .catch(() => {});
+  }, [
+    secondaryDisplayGame?.id,
+    secondaryDisplayGame?.title,
+    secondaryDisplayGame?.background_image,
+    secondaryDisplayGame?.logo_image,
+    secondaryDisplayGame?.cover_image,
+    secondaryDisplayGame?.screenshots?.[0],
+    isConsoleMode,
+    consoleStage,
+    appConfig.accent_color,
+    bottomScreenEnabled,
+  ]);
+
+  // Sync user's accent color to Android native :overlay service (Console Side Menu & Virtual Mouse)
+  useEffect(() => {
+    if (!isAndroidPlatform()) return;
+    const android = getAndroidBridge();
+    if (!android?.saveOverlayConfig) return;
+    const accent = appConfig.accent_color || "#8B5CF6";
+    android.saveOverlayConfig({ accentColorHex: accent }).catch(() => {});
+  }, [appConfig.accent_color]);
+
+  // Android HDMI Docked TV auto-Console-Mode entry, LMK session restore (no boot/login replay), & undock return
+  useEffect(() => {
+    if (!isAndroidPlatform()) return;
+    const android = getAndroidBridge();
+    let active = true;
+    let unlistenDock: (() => void) | undefined;
+
+    const hasActiveConsoleSession = () => {
+      try {
+        return localStorage.getItem("openplay_console_session_active") === "1";
+      } catch {
+        return false;
+      }
+    };
+
+    // Check if OpenPlay was resumed/recreated after a game launched from Console Mode or via HDMI dock
+    android?.getOverlayStatus?.().then((status) => {
+      if (!active || !status) return;
+      const returningToConsole = hasActiveConsoleSession();
+      if (returningToConsole) {
+        enterConsoleMode(undefined, { skipIntro: true });
+      } else if (status.pendingEnterConsoleMode || (status.isDocked && status.config?.autoLaunchOnDock)) {
+        enterConsoleMode(undefined, { skipIntro: false });
+      }
+    }).catch(() => {});
+
+    listen<{ docked?: boolean; autoLaunchOnDock?: boolean; enterConsoleMode?: boolean }>(
+      "android-dock-changed",
+      (ev) => {
+        if (!active) return;
+        const payload = ev.payload || {};
+        if (payload.enterConsoleMode || (payload.docked && payload.autoLaunchOnDock !== false)) {
+          enterConsoleMode(undefined, { skipIntro: hasActiveConsoleSession() });
+        } else if (payload.docked === false && payload.autoLaunchOnDock !== false) {
+          exitConsoleMode();
+        }
+      }
+    ).then((fn) => {
+      if (active) unlistenDock = fn;
+      else fn();
+    }).catch(() => {});
+
+    return () => {
+      active = false;
+      if (unlistenDock) unlistenDock();
+    };
+  }, [enterConsoleMode, exitConsoleMode]);
+
   // Achievement Hunter Hub Cycling Background: Top 25 Most Finished Games
   const [hunterHeroUrl, setHunterHeroUrl] = useState<string | null>(null);
 
@@ -2255,6 +2649,9 @@ export function App() {
               }}
               onOpenSettings={() => handleOpenSettings("console")}
               onExitConsoleMode={exitConsoleMode}
+              onFocusedGameChange={setConsoleFocusedGame}
+              onStageChange={setConsoleStage}
+              skipIntro={skipConsoleIntro}
             />
 
             {isHunterHubOpen && (
@@ -2366,13 +2763,33 @@ export function App() {
               )}
             </div>
           ) : viewMode === "split" ? (
-            /* Split View: Fixed 7-Column Grid on Left + Details on Right */
-            <div key="split" data-theme-part="workspace-split" className="flex-1 flex overflow-hidden w-full h-full animate-view-fade">
-              {/* Left Column: Poster Grid */}
+            /* Split View: Responsive across Portrait (<640px stacked), Compact Landscape (640-1099px scaled), and Wide Desktop (>=1100px) */
+            <div
+              key="split"
+              data-theme-part="workspace-split"
+              className={`flex-1 flex overflow-hidden w-full h-full animate-view-fade ${
+                isPortraitCompact ? "flex-col" : "flex-row"
+              }`}
+            >
+              {/* Left / Top Column: Poster Grid */}
               <div
                 data-theme-part="split-left"
-                style={{ width: `${gridWidthPercent}%` }}
-                className="flex flex-col h-full bg-transparent shrink-0 relative"
+                style={
+                  isPortraitCompact
+                    ? { width: "100%", height: "42%" }
+                    : {
+                        width: `${
+                          isCompactLandscape
+                            ? Math.max(46, Math.min(gridWidthPercent, 56))
+                            : gridWidthPercent
+                        }%`,
+                      }
+                }
+                className={`flex flex-col bg-transparent shrink-0 relative ${
+                  isPortraitCompact
+                    ? "border-b border-white/10"
+                    : "h-full"
+                }`}
               >
                 <GameGrid
                   games={filteredGames}
@@ -2380,6 +2797,11 @@ export function App() {
                   onSelectGame={handleSelectGameCard}
                   onLaunchGame={handleLaunchGame}
                   cardWidth={cardWidth}
+                  columns={
+                    isPortraitCompact || isCompactLandscape
+                      ? compactGridCols
+                      : undefined
+                  }
                   isLaunchingId={isLaunchingId}
                   runningGameIds={runningGameIds}
                   onContextMenu={handleOpenContextMenu}
@@ -2387,16 +2809,26 @@ export function App() {
                   achievementSummaryMap={achievementSummaryMap}
                   statusFilter={statusFilter}
                 />
-                <PosterZoomSlider
-                  cardWidth={cardWidth}
-                  minWidth={80}
-                  maxWidth={360}
-                  onChange={handleCardWidthChange}
-                />
+                {isPortraitCompact || isCompactLandscape ? (
+                  <PosterZoomSlider
+                    cardWidth={7 - compactGridCols}
+                    minWidth={1}
+                    maxWidth={6}
+                    step={1}
+                    onChange={handleCompactZoomChange}
+                  />
+                ) : (
+                  <PosterZoomSlider
+                    cardWidth={cardWidth}
+                    minWidth={80}
+                    maxWidth={360}
+                    onChange={handleCardWidthChange}
+                  />
+                )}
               </div>
 
-              {/* Right Column: Game Details Pane */}
-              <div data-theme-part="split-right" className="flex-1 flex flex-col h-full bg-transparent overflow-hidden">
+              {/* Right / Bottom Column: Game Details Pane */}
+              <div data-theme-part="split-right" className="flex-1 min-w-0 min-h-0 flex flex-col h-full bg-transparent overflow-hidden">
                 {selectedGame ? (
                   <GameDetails
                     game={selectedGame}
@@ -2428,6 +2860,7 @@ export function App() {
                     statusFilter={statusFilter}
                     trailerAutoplay={appConfig.trailer_autoplay ?? true}
                     trailerMuted={appConfig.trailer_muted ?? true}
+                    trailerVolume={appConfig.trailer_volume ?? 50}
                     lastPlayedDateFormat={appConfig.last_played_date_format ?? "date_and_time"}
                   />
                 ) : (
@@ -2446,6 +2879,11 @@ export function App() {
                 onSelectGame={handleSelectGameCard}
                 onLaunchGame={handleLaunchGame}
                 cardWidth={cardWidth}
+                columns={
+                  isPortraitCompact || isCompactLandscape
+                    ? compactGridCols
+                    : undefined
+                }
                 isLaunchingId={isLaunchingId}
                 runningGameIds={runningGameIds}
                 onContextMenu={handleOpenContextMenu}
@@ -2453,12 +2891,22 @@ export function App() {
                 achievementSummaryMap={achievementSummaryMap}
                 statusFilter={statusFilter}
               />
-              <PosterZoomSlider
-                cardWidth={cardWidth}
-                minWidth={80}
-                maxWidth={360}
-                onChange={handleCardWidthChange}
-              />
+              {isPortraitCompact || isCompactLandscape ? (
+                <PosterZoomSlider
+                  cardWidth={7 - compactGridCols}
+                  minWidth={1}
+                  maxWidth={6}
+                  step={1}
+                  onChange={handleCompactZoomChange}
+                />
+              ) : (
+                <PosterZoomSlider
+                  cardWidth={cardWidth}
+                  minWidth={80}
+                  maxWidth={360}
+                  onChange={handleCardWidthChange}
+                />
+              )}
             </div>
           ) : (
             /* List View */
@@ -2837,40 +3285,8 @@ export function App() {
         }}
       />
 
-      {/* Floating Full Library Refresh Progress Widget */}
-      {fullRefreshProgress && (
-        <div className="fixed bottom-6 right-6 z-50 bg-[#12141c]/95 border theme-accent-subtle-border rounded-2xl p-4 shadow-2xl backdrop-blur-2xl max-w-sm w-full animate-in fade-in slide-in-from-bottom-4 duration-300">
-          <div className="flex items-center justify-between mb-2">
-            <div className="flex items-center space-x-2.5">
-              <RefreshCw
-                className={`w-4 h-4 theme-accent-text ${
-                  fullRefreshProgress.phase === "completed" ? "" : "animate-spin"
-                }`}
-              />
-              <span className="text-xs font-bold text-zinc-100 uppercase tracking-wider">
-                {fullRefreshProgress.phase === "completed" ? "Refresh Complete" : "Full Refresh"}
-              </span>
-            </div>
-            <span className="text-xs font-mono theme-accent-text">
-              {fullRefreshProgress.current} / {fullRefreshProgress.total}
-            </span>
-          </div>
-          <div className="text-xs text-zinc-300 truncate mb-2.5">
-            {fullRefreshProgress.message}
-          </div>
-          <div className="w-full bg-white/10 rounded-full h-1.5 overflow-hidden">
-            <div
-              className="theme-accent-bg h-1.5 rounded-full transition-all duration-300 shadow-[0_0_8px_var(--app-accent-color)]"
-              style={{
-                width: `${Math.min(
-                  100,
-                  (fullRefreshProgress.current / Math.max(1, fullRefreshProgress.total)) * 100
-                )}%`,
-              }}
-            />
-          </div>
-        </div>
-      )}
+      {/* Unified Subtle Background Task Progress Pill (Desktop, Mobile & Console Mode) */}
+      <BackgroundTaskPill isConsoleMode={isConsoleMode} />
 
       {/* Anti-Softlock Emergency Recovery Banner */}
       {showEmergencyResetToast && (

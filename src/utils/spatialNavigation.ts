@@ -210,16 +210,120 @@ export function findScrollableAncestor(el: HTMLElement | null): HTMLElement | nu
   return null;
 }
 
+interface SmoothScrollState {
+  target: number;
+  axis: "y" | "x";
+  rafId: number | null;
+  lastTime: number;
+  cleanup: (() => void) | null;
+}
+
+const smoothScrollStates = new WeakMap<HTMLElement, SmoothScrollState>();
+
+export function cancelSmoothScroll(container: HTMLElement | null) {
+  if (!container) return;
+  const st = smoothScrollStates.get(container);
+  if (!st) return;
+  if (st.rafId !== null) {
+    window.cancelAnimationFrame(st.rafId);
+    st.rafId = null;
+  }
+  st.cleanup?.();
+  st.cleanup = null;
+  smoothScrollStates.delete(container);
+}
+
+/**
+ * Frame-rate-independent exponentially-damped smooth scroll (60Hz / 120Hz).
+ * Retargeting mid-flight smoothly glides to the new target without cancelling
+ * momentum or restarting an ease-in curve from 0 velocity.
+ */
+export function smoothScrollContainerTo(
+  container: HTMLElement | null,
+  rawTarget: number,
+  axis: "y" | "x" = "y",
+  speed = 15
+) {
+  if (!container) return;
+  const maxScroll =
+    axis === "y"
+      ? Math.max(0, container.scrollHeight - container.clientHeight)
+      : Math.max(0, container.scrollWidth - container.clientWidth);
+  const clampedTarget = Math.max(0, Math.min(maxScroll, rawTarget));
+
+  const existing = smoothScrollStates.get(container);
+  if (existing && existing.axis === axis && existing.rafId !== null) {
+    existing.target = clampedTarget;
+    return;
+  }
+
+  if (existing) {
+    cancelSmoothScroll(container);
+  }
+
+  const current = axis === "y" ? container.scrollTop : container.scrollLeft;
+  if (Math.abs(clampedTarget - current) < 0.75) {
+    if (axis === "y") container.scrollTop = clampedTarget;
+    else container.scrollLeft = clampedTarget;
+    return;
+  }
+
+  const state: SmoothScrollState = {
+    target: clampedTarget,
+    axis,
+    rafId: null,
+    lastTime: performance.now(),
+    cleanup: null,
+  };
+
+  const stopOnUserInput = () => cancelSmoothScroll(container);
+  container.addEventListener("wheel", stopOnUserInput, { passive: true, once: true });
+  container.addEventListener("touchstart", stopOnUserInput, { passive: true, once: true });
+  container.addEventListener("pointerdown", stopOnUserInput, { passive: true, once: true });
+  state.cleanup = () => {
+    container.removeEventListener("wheel", stopOnUserInput);
+    container.removeEventListener("touchstart", stopOnUserInput);
+    container.removeEventListener("pointerdown", stopOnUserInput);
+  };
+
+  const step = (now: number) => {
+    const dt = Math.min(0.05, Math.max(0.001, (now - state.lastTime) / 1000));
+    state.lastTime = now;
+
+    const cur = state.axis === "y" ? container.scrollTop : container.scrollLeft;
+    const diff = state.target - cur;
+
+    if (Math.abs(diff) <= 0.75) {
+      if (state.axis === "y") container.scrollTop = state.target;
+      else container.scrollLeft = state.target;
+      cancelSmoothScroll(container);
+      return;
+    }
+
+    const alpha = 1 - Math.exp(-speed * dt);
+    const next = cur + diff * alpha;
+    if (state.axis === "y") container.scrollTop = next;
+    else container.scrollLeft = next;
+
+    state.rafId = window.requestAnimationFrame(step);
+  };
+
+  smoothScrollStates.set(container, state);
+  state.rafId = window.requestAnimationFrame(step);
+}
+
 /**
  * Smoothly keeps a focused element visible inside its scrollable container
- * with generous vertical padding so sticky headers never obscure it.
+ * using layout-invariant target positioning so repeated calls or held D-pad
+ * navigation glide continuously with zero snapping or jitter.
  */
 export function scrollElementIntoContainerView(
   el: HTMLElement | null,
-  behavior: ScrollBehavior = "smooth"
+  behavior: ScrollBehavior = "smooth",
+  explicitContainer?: HTMLElement | null
 ) {
   if (!el) return;
-  const container = findScrollableAncestor(el);
+  const container = explicitContainer || findScrollableAncestor(el);
   if (!container) {
     el.scrollIntoView({ block: "nearest", inline: "nearest", behavior });
     return;
@@ -227,15 +331,38 @@ export function scrollElementIntoContainerView(
 
   const elRect = el.getBoundingClientRect();
   const contRect = container.getBoundingClientRect();
-  const topPad = 68;
-  const bottomPad = 68;
+  if (contRect.height <= 0) return;
 
-  if (elRect.top < contRect.top + topPad) {
-    const delta = elRect.top - (contRect.top + topPad);
-    container.scrollBy({ top: delta, behavior });
-  } else if (elRect.bottom > contRect.bottom - bottomPad) {
-    const delta = elRect.bottom - (contRect.bottom - bottomPad);
-    container.scrollBy({ top: delta, behavior });
+  // Layout-invariant position of `el` inside `container`'s scroll content
+  const elTop = container.scrollTop + (elRect.top - contRect.top);
+  const elBottom = elTop + elRect.height;
+
+  // Evaluate visibility against the intended target scrollTop if already animating
+  const activeState = smoothScrollStates.get(container);
+  const baseTop =
+    activeState && activeState.axis === "y" && activeState.rafId !== null
+      ? activeState.target
+      : container.scrollTop;
+
+  const pad = Math.min(48, Math.max(16, Math.floor(contRect.height * 0.12)));
+
+  let desiredTop: number | null = null;
+  if (elRect.height >= contRect.height - pad * 2) {
+    // Card is nearly as tall as the viewport: center it cleanly
+    desiredTop = elTop - (contRect.height - elRect.height) / 2;
+  } else if (elTop < baseTop + pad) {
+    desiredTop = elTop - pad;
+  } else if (elBottom > baseTop + contRect.height - pad) {
+    desiredTop = elBottom - contRect.height + pad;
+  }
+
+  if (desiredTop === null) return;
+
+  if (behavior === "auto" || behavior === "instant") {
+    cancelSmoothScroll(container);
+    container.scrollTop = Math.max(0, desiredTop);
+  } else {
+    smoothScrollContainerTo(container, desiredTop, "y");
   }
 }
 

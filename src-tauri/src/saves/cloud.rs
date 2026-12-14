@@ -79,10 +79,7 @@ fn slugify(raw: &str) -> String {
 }
 
 pub fn get_local_safety_backups_root() -> PathBuf {
-    dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("OpenPlay")
-        .join("save_safety_backups")
+    crate::paths::app_data_dir().join("save_safety_backups")
 }
 
 fn game_safety_dir(root: &Path, game_id: &str) -> PathBuf {

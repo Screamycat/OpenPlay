@@ -340,6 +340,68 @@ export function resolveMergedSiblingView(parentMerged: Game, selectedCopy: Game)
 }
 
 /**
+ * Returns true if a game entry represents a RetroAchievements-linked record
+ * (whether its source is unified under "Emulation" or legacy "RetroAchievements").
+ */
+export function isRetroAchievementsGame(game: Game | null | undefined): boolean {
+  if (!game) return false;
+  return (
+    game.id.startsWith("ra_") ||
+    (game.source || "").toLowerCase().includes("retro")
+  );
+}
+
+/**
+ * Returns true if a specific game row directly supports fetching/syncing achievements.
+ */
+export function gameDirectlySupportsAchievements(game: Game | null | undefined): boolean {
+  if (!game) return false;
+  const srcLower = (game.source || "").toLowerCase().trim();
+  return (
+    (srcLower === "steam" && !!game.source_id) ||
+    (srcLower === "epic" && (!!game.source_id || !!game.notes?.includes("namespace:"))) ||
+    (srcLower === "gog" && !!game.source_id) ||
+    (srcLower === "xbox" && !!game.source_id) ||
+    ((srcLower === "ea app" || srcLower === "ea") && !!game.source_id) ||
+    isRetroAchievementsGame(game)
+  );
+}
+
+/**
+ * Resolves the underlying game record whose achievements should be displayed/synced
+ * for `activeGame`. For emulated ROMs (`rom_*` / `Emulation`), transparently links
+ * to a sibling RetroAchievements record (`ra_*`) so the user never has to switch
+ * platform pills to play vs. view achievements.
+ */
+export function resolveAchievementTargetGame(
+  activeGame: Game,
+  allCopies?: Game[]
+): Game {
+  if (gameDirectlySupportsAchievements(activeGame)) {
+    return activeGame;
+  }
+
+  const pool = allCopies && allCopies.length > 0
+    ? allCopies
+    : [activeGame, ...(activeGame.sibling_games || [])];
+
+  const activePlats = (activeGame.platforms || []).map((p) => p.toLowerCase().trim());
+  const raSiblings = pool.filter(
+    (g) => g.id !== activeGame.id && isRetroAchievementsGame(g)
+  );
+
+  if (raSiblings.length > 0) {
+    // Prefer an RA sibling matching the active ROM's console platform
+    const sameConsole = raSiblings.find((ra) =>
+      (ra.platforms || []).some((p) => activePlats.includes(p.toLowerCase().trim()))
+    );
+    return sameConsole || raSiblings[0];
+  }
+
+  return activeGame;
+}
+
+/**
  * Resolves the achievement summary for a game from the shared summary map,
  * falling back to siblings for merged multi-platform games so Desktop & Console match.
  */

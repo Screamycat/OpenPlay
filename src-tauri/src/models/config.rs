@@ -51,6 +51,8 @@ pub struct AppConfig {
     // Playback & Media
     pub trailer_autoplay: Option<bool>,
     pub trailer_muted: Option<bool>,
+    #[serde(default)]
+    pub trailer_volume: Option<u32>,
 
     // Linux Compatibility & Runner Settings
     pub linux_preferred_runner_id: Option<String>,
@@ -101,6 +103,7 @@ pub struct AppConfig {
     pub console_boot_splash_enabled: Option<bool>,
     pub console_boot_video_path: Option<String>,
     pub console_auto_sign_in: Option<bool>,
+    pub console_default_home_view: Option<String>,
     pub console_login_bg_video_path: Option<String>,
     pub console_ui_sounds: Option<bool>,
     pub console_ui_volume: Option<f64>,
@@ -146,6 +149,7 @@ impl Default for AppConfig {
             panel_tint: Some("#0e0e11".to_string()),
             trailer_autoplay: Some(true),
             trailer_muted: Some(true),
+            trailer_volume: Some(50),
             linux_preferred_runner_id: None,
             linux_custom_runner_path: None,
             enable_gamemode: Some(true),
@@ -180,6 +184,7 @@ impl Default for AppConfig {
             console_boot_splash_enabled: Some(true),
             console_boot_video_path: Some("/videos/splash boot/OpenPlay_Console_2K.mp4".to_string()),
             console_auto_sign_in: Some(false),
+            console_default_home_view: Some("carousel".to_string()),
             console_login_bg_video_path: Some("/videos/login loop/50632-464085910_medium.mp4".to_string()),
             console_ui_sounds: Some(true),
             console_ui_volume: Some(0.45),

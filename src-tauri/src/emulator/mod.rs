@@ -183,18 +183,22 @@ impl EmulatorService {
             return true;
         }
 
-        // 3. Nintendo Switch Title ID convention:
-        // Base games end in [0100...000]
-        // Updates end in [0100...800]
-        // DLCs end in [0100...XYZ] where XYZ != 000 and XYZ != 800
-        if let Some(start_idx) = name_lower.find("[0100") {
+        // 3. Nintendo Switch (0100...) & Nintendo Switch 2 (0400...) Title ID convention:
+        // Base games end in [...000] (even when bundled with a day-1 update tag like [v131072])
+        // Updates end in [...800]
+        // DLCs end in [...XYZ] where XYZ != 000 and XYZ != 800
+        let tid_start = name_lower.find("[0100").or_else(|| name_lower.find("[0400"));
+        if let Some(start_idx) = tid_start {
             if let Some(end_idx) = name_lower[start_idx..].find(']') {
                 let tid = &name_lower[start_idx + 1..start_idx + end_idx];
                 if tid.len() == 16 {
-                    if tid.ends_with("800") {
+                    if tid.ends_with("000") {
+                        // Explicit Switch 1 / Switch 2 base game (never skip even with [vXXXXX] tag)
+                        return false;
+                    } else if tid.ends_with("800") {
                         // Switch official update
                         return true;
-                    } else if !tid.ends_with("000") && (name_lower.contains("[v") || name_lower.contains("dlc") || path_lower.contains("dlc")) {
+                    } else if name_lower.contains("[v") || name_lower.contains("dlc") || path_lower.contains("dlc") {
                         // Switch official DLC
                         return true;
                     }
@@ -771,7 +775,8 @@ impl EmulatorService {
                 "pcsx2", "duckstation", "rpcs3", "ppsspp",
                 "vita3k", "mgba", "melonds", "desmume", "citra", "lime3ds", "azahar",
                 "panda3ds", "cemu", "ryujinx", "yuzu", "suyu", "sudachi", "eden",
-                "citron", "snes9x", "bsnes", "ares", "mesen", "fceux", "rmg",
+                "citron", "lichii", "eglantine", "hokkaido", "longshot", "bananative",
+                "peanuts", "snes9x", "bsnes", "ares", "mesen", "fceux", "rmg",
                 "mupen", "simple64", "sameboy", "vbam", "visualboy", "flycast",
                 "redream", "mednafen", "yabasanshiro", "blastem", "xemu", "xenia",
                 "mame", "fbneo", "stella", "epsxe", "scummvm", "dosbox", "shadps4",
@@ -1002,6 +1007,7 @@ impl EmulatorService {
             "nds" => "Nintendo DS".to_string(),
             "3ds" | "cia" => "Nintendo 3DS".to_string(),
             "nsp" | "xci" => "Nintendo Switch".to_string(),
+            "nup" => "Nintendo Switch 2".to_string(),
             "wbfs" => "Nintendo Wii".to_string(),
             "gcm" => "Nintendo GameCube".to_string(),
             "rvz" => {
@@ -1226,10 +1232,7 @@ impl EmulatorService {
 
     /// Return the path to the user's community / custom systems definition file: %APPDATA%/OpenPlay/custom_systems.json
     pub fn get_community_systems_path() -> PathBuf {
-        let db_dir = dirs::data_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("OpenPlay");
-        db_dir.join("custom_systems.json")
+        crate::paths::app_data_dir().join("custom_systems.json")
     }
 
     /// Read community systems if present

@@ -2,6 +2,10 @@ import React, { useState, useEffect, useRef, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Game } from "../types/game";
+import {
+  filterPlayActionsForCurrentOs,
+  getPrimaryPlayActionForCurrentOs,
+} from "../utils/playActions";
 import { GameSaveState } from "../types/saves";
 import { resolveImageSrc, resolveGridCoverSrc, getStaticFallbackCover, formatPlaytime, formatFileSize, isVideoSrc } from "../utils/image";
 import { SteamDescription } from "./SteamDescription";
@@ -46,6 +50,7 @@ import {
 } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { getEffectiveCompletionStatus, shouldPromptBeatenModal } from "../utils/completionStatus";
+import { resolveAchievementTargetGame } from "../utils/merger";
 import { formatReleaseYear, formatLastPlayed } from "../utils/date";
 import { StoryBeatenModal } from "./StoryBeatenModal";
 import { PlatformIcon } from "./icons/PlatformIcons";
@@ -165,23 +170,16 @@ function createBadgeForGame(g: Game): GamePlatformBadge {
       isInstalled: !!g.is_installed,
       gameInstance: g,
     };
-  } else if (src.includes("retroachievements") || src === "retro" || g.id.startsWith("ra_")) {
-    return {
-      id: "retroachievements",
-      gameId: g.id,
-      title: "RetroAchievements",
-      label: "RETRO",
-      icon: <PlatformIcon platform="retroachievements" className="w-4 h-4 mx-auto" />,
-      isInstalled: !!g.is_installed,
-      gameInstance: g,
-    };
   } else {
-    // Check if game is an emulated title or belongs to a specific console platform
+    // Check if game is an emulated title (including RetroAchievements-linked titles) or belongs to a specific console platform
     const platforms = (g.platforms || []).map((p) => p.toLowerCase().trim());
     const emu = (g.emulator_id || "").toLowerCase();
     const isEmulated =
       src === "emulation" ||
+      src.includes("retroachievements") ||
+      src === "retro" ||
       g.id.startsWith("rom_") ||
+      g.id.startsWith("ra_") ||
       Boolean(g.emulator_id) ||
       platforms.some((p) =>
         [
@@ -208,6 +206,22 @@ function createBadgeForGame(g: Game): GamePlatformBadge {
       );
 
     if (isEmulated) {
+      // 0. Nintendo Switch 2 (checked BEFORE Switch 1 so "switch 2" never collides with "switch")
+      if (
+        platforms.some((p) => p.includes("switch 2") || p.includes("switch2")) ||
+        emu.includes("switch2") ||
+        emu.includes("switch_2")
+      ) {
+        return {
+          id: "switch2",
+          gameId: g.id,
+          title: "Nintendo Switch 2",
+          label: "SWITCH 2",
+          icon: <PlatformIcon platform="switch2" className="w-5 h-4 mx-auto" />,
+          isInstalled: !!g.is_installed,
+          gameInstance: g,
+        };
+      }
       // 1. Nintendo Switch
       if (platforms.some((p) => p.includes("switch")) || emu.includes("switch")) {
         return {
@@ -512,6 +526,24 @@ function createBadgeForGame(g: Game): GamePlatformBadge {
       };
     }
 
+    if (
+      src === "android" ||
+      src === "googleplay" ||
+      src === "google play" ||
+      src === "google play games" ||
+      platforms.includes("android")
+    ) {
+      return {
+        id: "android",
+        gameId: g.id,
+        title: "Android",
+        label: "ANDROID",
+        icon: <PlatformIcon platform="android" className="w-4 h-4 mx-auto" />,
+        isInstalled: !!g.is_installed,
+        gameInstance: g,
+      };
+    }
+
     return {
       id: "local",
       gameId: g.id,
@@ -526,7 +558,7 @@ function createBadgeForGame(g: Game): GamePlatformBadge {
 
 export function getGamePlatformBadges(
   game: Game,
-  achSummary?: { total_achievements?: number; unlocked_achievements?: number } | null
+  _achSummary?: { total_achievements?: number; unlocked_achievements?: number } | null
 ): GamePlatformBadge[] {
   const badges: GamePlatformBadge[] = [];
   const allInstances = [game, ...(game.sibling_games || [])];
@@ -542,24 +574,6 @@ export function getGamePlatformBadges(
     } else {
       badges.push(badge);
     }
-  }
-
-  // If this game has active RetroAchievements unlocked/total tracked, ensure a Retro indicator exists
-  const hasRetroAchievements =
-    achSummary &&
-    (achSummary.total_achievements ?? 0) > 0 &&
-    (game.source || "").toLowerCase().trim() === "local";
-
-  if (hasRetroAchievements && !badges.some((b) => b.id === "retro")) {
-    badges.push({
-      id: "retro",
-      gameId: game.id,
-      title: "RetroAchievements",
-      label: "RETRO",
-      icon: <PlatformIcon platform="retroachievements" className="w-4 h-4 mx-auto text-amber-300" />,
-      isInstalled: false, // Cloud linked platform
-      gameInstance: game,
-    });
   }
 
   return badges;
@@ -607,6 +621,7 @@ interface GameDetailsProps {
   statusFilter?: "all" | "installed" | "uninstalled";
   trailerAutoplay?: boolean;
   trailerMuted?: boolean;
+  trailerVolume?: number;
   lastPlayedDateFormat?: "date_and_time" | "date_only";
 }
 
@@ -639,6 +654,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
   statusFilter = "all",
   trailerAutoplay = true,
   trailerMuted = true,
+  trailerVolume = 50,
   lastPlayedDateFormat = "date_and_time",
 }) => {
   const [activeTab, setActiveTab] = useState<"overview" | "achievements" | "news">("overview");
@@ -701,66 +717,55 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
   const coverSrc = resolveGridCoverSrc(game.cover_image, 720);
   const iconSrc = resolveImageSrc(game.icon_image);
 
-  // Smooth Hero Art Transition without Black Flash
+  // Key-preserving dual-layer Hero Art transition (zero black flash or video re-decode on promotion)
   const targetHero = heroSrc ?? null;
-  const [activeHero, setActiveHero] = useState<string | null>(targetHero);
-  const [incomingHero, setIncomingHero] = useState<string | null>(null);
-  const [isHeroCrossfading, setIsHeroCrossfading] = useState(false);
-  const activeHeroRef = useRef<string | null>(activeHero);
-  activeHeroRef.current = activeHero;
+  const [heroLayers, setHeroLayers] = useState<Array<{ src: string; isVideo: boolean; ready: boolean }>>(
+    () => (targetHero ? [{ src: targetHero, isVideo: isVideoSrc(targetHero), ready: true }] : [])
+  );
 
   useEffect(() => {
     if (!targetHero) {
-      setActiveHero(null);
-      setIncomingHero(null);
-      setIsHeroCrossfading(false);
+      setHeroLayers([]);
       return;
     }
-
-    if (targetHero === activeHeroRef.current) return;
-
-    if (isVideoSrc(targetHero)) {
-      setIncomingHero(targetHero);
-      setIsHeroCrossfading(true);
-      const timer = window.setTimeout(() => {
-        setActiveHero(targetHero);
-        setIncomingHero(null);
-        setIsHeroCrossfading(false);
-      }, 350);
-      return () => window.clearTimeout(timer);
-    }
-
-    let cancelled = false;
-    const img = new Image();
-    img.decoding = "async";
-    img.src = targetHero;
-
-    const start = () => {
-      if (cancelled) return;
-      setIncomingHero(targetHero);
-      requestAnimationFrame(() => {
-        if (cancelled) return;
-        setIsHeroCrossfading(true);
-      });
-      window.setTimeout(() => {
-        if (cancelled) return;
-        setActiveHero(targetHero);
-        setIncomingHero(null);
-        setIsHeroCrossfading(false);
-      }, 350);
-    };
-
-    if (img.complete && img.naturalWidth > 0) {
-      start();
-    } else {
-      img.onload = start;
-      img.onerror = start;
-    }
-
-    return () => {
-      cancelled = true;
-    };
+    const nextIsVideo = isVideoSrc(targetHero);
+    setHeroLayers((prev) => {
+      const top = prev[prev.length - 1];
+      if (top && top.src === targetHero) return prev;
+      if (prev.length === 0) {
+        return [{ src: targetHero, isVideo: nextIsVideo, ready: !nextIsVideo }];
+      }
+      const settledBase = [...prev].reverse().find((l) => l.ready) || prev[0];
+      if (settledBase.src === targetHero) {
+        return [{ ...settledBase, ready: true }];
+      }
+      return [settledBase, { src: targetHero, isVideo: nextIsVideo, ready: false }];
+    });
   }, [targetHero]);
+
+  const topHeroLayer = heroLayers.length > 1 ? heroLayers[heroLayers.length - 1] : null;
+  const topHeroSrc = topHeroLayer?.src ?? null;
+  const topHeroReady = Boolean(topHeroLayer?.ready);
+
+  useEffect(() => {
+    if (!topHeroSrc || !topHeroReady) return;
+    const timer = window.setTimeout(() => {
+      setHeroLayers((prev) => {
+        if (prev.length <= 1) return prev;
+        const latest = prev[prev.length - 1];
+        if (latest.src !== topHeroSrc || !latest.ready) return prev;
+        return [latest];
+      });
+    }, 380);
+    return () => window.clearTimeout(timer);
+  }, [topHeroSrc, topHeroReady]);
+
+  const markHeroLayerReady = (srcUrl: string) => {
+    setHeroLayers((prev) => {
+      if (!prev.some((l) => l.src === srcUrl && !l.ready)) return prev;
+      return prev.map((l) => (l.src === srcUrl ? { ...l, ready: true } : l));
+    });
+  };
 
   // Active trailer
   const trailers = game.trailers || [];
@@ -890,7 +895,16 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
     return found || game;
   }, [game, activeBadge]);
 
-  // Achievement summary for completion status evaluation (tracks currently active platform copy)
+  const achievementTargetGame: Game = useMemo(
+    () =>
+      resolveAchievementTargetGame(activeGame, [
+        game,
+        ...(game.sibling_games || []),
+      ]),
+    [activeGame, game]
+  );
+
+  // Achievement summary for completion status evaluation (links RA siblings seamlessly onto console ROMs)
   const [achSummary, setAchSummary] = useState<{
     total_achievements: number;
     unlocked_achievements: number;
@@ -900,7 +914,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
   useEffect(() => {
     let active = true;
     setAchSummary(null);
-    invoke<any>("get_game_achievement_summary", { gameId: activeGame.id })
+    invoke<any>("get_game_achievement_summary", { gameId: achievementTargetGame.id })
       .then((res) => {
         if (active && res) {
           setAchSummary({
@@ -916,7 +930,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
     return () => {
       active = false;
     };
-  }, [activeGame.id]);
+  }, [achievementTargetGame.id]);
 
   // Save & Config Location state for currently selected platform copy
   const [saveState, setSaveState] = useState<GameSaveState | null>(null);
@@ -1100,7 +1114,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
     >
       {/* Static bottom-fade mask wrapper (kept off the scrolling element so GPU tiled scroll compositing stays fast) */}
       <div
-        className="w-full h-[calc(100%-80px)] overflow-hidden"
+        className="w-full h-[calc(100%-46px)] lg:h-[calc(100%-80px)] overflow-hidden"
         style={{
           WebkitMaskImage:
             "linear-gradient(to bottom, black 0px, black calc(100% - 65px), rgba(0,0,0,0.8) calc(100% - 45px), rgba(0,0,0,0.35) calc(100% - 25px), rgba(0,0,0,0.08) calc(100% - 10px), transparent 100%)",
@@ -1112,131 +1126,222 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
         <div
           ref={scrollContainerRef}
           data-gamepad-scroll="game-details"
-          className="w-full h-full overflow-y-auto pb-10"
+          className="w-full h-full overflow-y-auto pb-6 lg:pb-10"
         >
-        {/* Top Hero Header - Strictly 96/31 Aspect Ratio & 50% Opacity Mask Fading */}
+        {/* Top Hero Header - Strictly 96/31 Aspect Ratio & 50% Opacity Mask Fading on Desktop; ~60% compact clean Hero on < lg */}
         <div
           data-theme-part="hero-banner"
           style={{ aspectRatio: "var(--theme-hero-aspect, 96 / 31)" }}
-          className="relative w-full select-none mb-[100px]"
+          className="relative w-full select-none max-h-[92px] sm:max-h-[98px] lg:max-h-none min-h-[82px] lg:min-h-0 mb-1 lg:mb-[100px]"
         >
-          {/* Background Hero Art with Pure Alpha Mask Fading & Seamless Morphing */}
-          {(activeHero || incomingHero) ? (
+          {/* Background Hero Art with Pure Alpha Mask Fading & Key-Preserving Zero-Flash Morphing */}
+          {heroLayers.length > 0 ? (
             <div
               data-theme-part="hero-backdrop"
-              className="absolute inset-0 translate-y-[10px] pointer-events-none overflow-hidden"
+              className="absolute inset-0 translate-y-0 lg:translate-y-[10px] pointer-events-none overflow-hidden"
               style={{
                 WebkitMaskImage:
-                  "linear-gradient(to right, transparent 0px, rgba(0,0,0,0.05) 15px, rgba(0,0,0,0.2) 35px, rgba(0,0,0,0.5) 55px, rgba(0,0,0,0.8) 80px, black 100px, black calc(100% - 100px), rgba(0,0,0,0.8) calc(100% - 80px), rgba(0,0,0,0.5) calc(100% - 55px), rgba(0,0,0,0.2) calc(100% - 35px), rgba(0,0,0,0.05) calc(100% - 15px), transparent 100%)",
+                  "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.35) 8%, black 18%, black 82%, rgba(0,0,0,0.35) 92%, transparent 100%)",
                 maskImage:
-                  "linear-gradient(to right, transparent 0px, rgba(0,0,0,0.05) 15px, rgba(0,0,0,0.2) 35px, rgba(0,0,0,0.5) 55px, rgba(0,0,0,0.8) 80px, black 100px, black calc(100% - 100px), rgba(0,0,0,0.8) calc(100% - 80px), rgba(0,0,0,0.5) calc(100% - 55px), rgba(0,0,0,0.2) calc(100% - 35px), rgba(0,0,0,0.05) calc(100% - 15px), transparent 100%)",
+                  "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.35) 8%, black 18%, black 82%, rgba(0,0,0,0.35) 92%, transparent 100%)",
               }}
             >
               <div
                 className="w-full h-full relative"
                 style={{
                   WebkitMaskImage:
-                    "linear-gradient(to bottom, transparent 0px, rgba(0,0,0,0.05) 8px, rgba(0,0,0,0.2) 18px, rgba(0,0,0,0.5) 28px, rgba(0,0,0,0.8) 40px, black 50px, black calc(100% - 100px), rgba(0,0,0,0.8) calc(100% - 80px), rgba(0,0,0,0.5) calc(100% - 55px), rgba(0,0,0,0.2) calc(100% - 35px), rgba(0,0,0,0.05) calc(100% - 15px), transparent 100%)",
+                    "linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.45) 14%, black 28%, black 60%, rgba(0,0,0,0.45) 82%, transparent 100%)",
                   maskImage:
-                    "linear-gradient(to bottom, transparent 0px, rgba(0,0,0,0.05) 8px, rgba(0,0,0,0.2) 18px, rgba(0,0,0,0.5) 28px, rgba(0,0,0,0.8) 40px, black 50px, black calc(100% - 100px), rgba(0,0,0,0.8) calc(100% - 80px), rgba(0,0,0,0.5) calc(100% - 55px), rgba(0,0,0,0.2) calc(100% - 35px), rgba(0,0,0,0.05) calc(100% - 15px), transparent 100%)",
+                    "linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.45) 14%, black 28%, black 60%, rgba(0,0,0,0.45) 82%, transparent 100%)",
                 }}
               >
-                {/* 1. Underlying Base Hero */}
-                {activeHero && (
-                  <div className="absolute inset-0 pointer-events-none">
-                    {isVideoSrc(activeHero) ? (
-                      <video
-                        ref={(el) => {
-                          if (el) {
-                            el.defaultMuted = true;
-                            el.muted = true;
-                            if (el.paused) el.play().catch(() => {});
-                          }
-                        }}
-                        src={activeHero}
-                        poster={getStaticFallbackCover(activeHero)}
-                        autoPlay
-                        loop
-                        muted
-                        playsInline
-                        className="w-full h-full object-cover opacity-50"
-                      />
-                    ) : (
-                      <img
-                        src={activeHero}
-                        alt=""
-                        decoding="async"
-                        className="w-full h-full object-cover opacity-50"
-                        onError={(e) => {
-                          const target = e.currentTarget;
-                          if (target.src.includes(".webp")) {
-                            target.src = target.src.replace(/\.webp$/i, ".png");
-                          }
-                        }}
-                      />
-                    )}
-                  </div>
-                )}
-
-                {/* 2. Smooth Incoming Hero Overlay */}
-                {incomingHero && (
-                  <div
-                    className={`absolute inset-0 transition-opacity duration-350 ease-out pointer-events-none ${
-                      isHeroCrossfading ? "opacity-100" : "opacity-0"
-                    }`}
-                  >
-                    {isVideoSrc(incomingHero) ? (
-                      <video
-                        ref={(el) => {
-                          if (el) {
-                            el.defaultMuted = true;
-                            el.muted = true;
-                            if (el.paused) el.play().catch(() => {});
-                          }
-                        }}
-                        src={incomingHero}
-                        poster={getStaticFallbackCover(incomingHero)}
-                        autoPlay
-                        loop
-                        muted
-                        playsInline
-                        className="w-full h-full object-cover opacity-50"
-                      />
-                    ) : (
-                      <img
-                        src={incomingHero}
-                        alt={game.title}
-                        fetchPriority="high"
-                        decoding="async"
-                        className="w-full h-full object-cover opacity-50"
-                        onError={(e) => {
-                          const target = e.currentTarget;
-                          if (target.src.includes(".webp")) {
-                            target.src = target.src.replace(/\.webp$/i, ".png");
-                          }
-                        }}
-                      />
-                    )}
-                  </div>
-                )}
+                {heroLayers.map((layer, idx) => {
+                  const isIncoming = idx > 0;
+                  return (
+                    <div
+                      key={layer.src}
+                      className={`absolute inset-0 transition-opacity duration-350 ease-out pointer-events-none ${
+                        !isIncoming || layer.ready ? "opacity-100" : "opacity-0"
+                      }`}
+                      style={{ zIndex: idx }}
+                    >
+                      {layer.isVideo ? (
+                        <video
+                          ref={(el) => {
+                            if (el) {
+                              el.defaultMuted = true;
+                              el.muted = true;
+                              if (el.paused) el.play().catch(() => {});
+                            }
+                          }}
+                          src={layer.src}
+                          poster={getStaticFallbackCover(layer.src)}
+                          autoPlay
+                          loop
+                          muted
+                          playsInline
+                          onLoadedData={() => markHeroLayerReady(layer.src)}
+                          onError={() => markHeroLayerReady(layer.src)}
+                          className="w-full h-full object-cover opacity-50"
+                        />
+                      ) : (
+                        <img
+                          src={layer.src}
+                          alt={game.title}
+                          fetchPriority={isIncoming ? "high" : undefined}
+                          decoding="async"
+                          onLoad={() => markHeroLayerReady(layer.src)}
+                          className="w-full h-full object-cover opacity-50"
+                          onError={(e) => {
+                            const target = e.currentTarget;
+                            if (target.src.includes(".webp")) {
+                              target.src = target.src.replace(/\.webp$/i, ".png");
+                              return;
+                            }
+                            markHeroLayerReady(layer.src);
+                          }}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           ) : null}
 
-          {/* Prominent Title Logo Scaled Responsively Against Hero Banner (Max 50% width, 65% height) */}
+          {/* Prominent Title Logo: Generous unobstructed placement on Compact (< lg), exact FusionX geometry on Desktop (lg+) */}
           {logoSrc ? (
-            <div
-              key={`logo_${game.id}`}
-              data-theme-part="hero-title-logo"
-              className="absolute top-[30px] left-6 lg:top-[38px] lg:left-8 z-20 pointer-events-auto flex items-start animate-game-switch"
-              style={{
-                width: "var(--theme-logo-max-w, 50%)",
-                maxWidth: "var(--theme-logo-max-w, 50%)",
-                height: "var(--theme-logo-max-h, 65%)",
-                maxHeight: "var(--theme-logo-max-h, 65%)",
-              }}
-            >
-              {isVideoSrc(logoSrc) ? (
+            <>
+              {/* Compact (< lg): Unobstructed hero logo cleanly clearing the right-side cover poster */}
+              <div
+                key={`logo_compact_${game.id}`}
+                data-theme-part="hero-title-logo"
+                className="lg:hidden absolute top-1.5 left-3 bottom-1.5 right-[70px] sm:right-[76px] z-20 pointer-events-none flex items-center animate-game-switch"
+              >
+                {isVideoSrc(logoSrc) ? (
+                  <video
+                    ref={(el) => {
+                      if (el) {
+                        el.defaultMuted = true;
+                        el.muted = true;
+                        if (el.paused) el.play().catch(() => {});
+                      }
+                    }}
+                    src={logoSrc}
+                    poster={getStaticFallbackCover(logoSrc)}
+                    autoPlay
+                    loop
+                    muted
+                    playsInline
+                    onLoadedData={(e) => {
+                      const el = e.currentTarget;
+                      el.defaultMuted = true;
+                      el.muted = true;
+                      if (el.paused) el.play().catch(() => {});
+                    }}
+                    className="max-w-full max-h-full object-contain object-left drop-shadow-[0_6px_24px_rgba(0,0,0,0.95)]"
+                  />
+                ) : (
+                  <img
+                    src={logoSrc}
+                    alt={game.title}
+                    decoding="async"
+                    className="max-w-full max-h-full object-contain object-left drop-shadow-[0_6px_24px_rgba(0,0,0,0.95)]"
+                    onError={(e) => {
+                      const target = e.currentTarget;
+                      if (target.src.includes(".webp")) {
+                        target.src = target.src.replace(/\.webp$/i, ".png");
+                      } else {
+                        target.style.display = "none";
+                      }
+                    }}
+                  />
+                )}
+              </div>
+
+              {/* Desktop (lg+): Original 50% width / 65% height logo anchored top-left */}
+              <div
+                key={`logo_${game.id}`}
+                data-theme-part="hero-title-logo"
+                className="hidden lg:flex absolute top-[38px] left-8 z-20 pointer-events-auto items-start animate-game-switch"
+                style={{
+                  width: "var(--theme-logo-max-w, 50%)",
+                  maxWidth: "var(--theme-logo-max-w, 50%)",
+                  height: "var(--theme-logo-max-h, 65%)",
+                  maxHeight: "var(--theme-logo-max-h, 65%)",
+                }}
+              >
+                {isVideoSrc(logoSrc) ? (
+                  <video
+                    ref={(el) => {
+                      if (el) {
+                        el.defaultMuted = true;
+                        el.muted = true;
+                        if (el.paused) el.play().catch(() => {});
+                      }
+                    }}
+                    src={logoSrc}
+                    poster={getStaticFallbackCover(logoSrc)}
+                    autoPlay
+                    loop
+                    muted
+                    playsInline
+                    onLoadedData={(e) => {
+                      const el = e.currentTarget;
+                      el.defaultMuted = true;
+                      el.muted = true;
+                      if (el.paused) el.play().catch(() => {});
+                    }}
+                    className="w-full h-full max-w-full max-h-full object-contain object-left-top drop-shadow-[0_6px_24px_rgba(0,0,0,0.95)]"
+                  />
+                ) : (
+                  <img
+                    src={logoSrc}
+                    alt={game.title}
+                    decoding="async"
+                    className="w-full h-full max-w-full max-h-full object-contain object-left-top drop-shadow-[0_6px_24px_rgba(0,0,0,0.95)]"
+                    onError={(e) => {
+                      const target = e.currentTarget;
+                      if (target.src.includes(".webp")) {
+                        target.src = target.src.replace(/\.webp$/i, ".png");
+                      } else {
+                        target.style.display = "none";
+                      }
+                    }}
+                  />
+                )}
+              </div>
+            </>
+          ) : null}
+
+          {/* Compact (< lg): Anchored Cover Poster seated cleanly inside Hero right edge */}
+          <div
+            role="button"
+            data-gamepad-atomic="true"
+            onClick={() => {
+              if (onOpenSteamGridDB) {
+                onOpenSteamGridDB(activeGame);
+              } else {
+                setIsSteamGridDBOpen(true);
+              }
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (onOpenContextMenu) {
+                onOpenContextMenu(activeGame, e.clientX, e.clientY);
+              } else {
+                setIsActionMenuOpen(true);
+              }
+            }}
+            title="Left click to change artwork, right click for options"
+            className="lg:hidden group absolute right-3.5 top-1/2 -translate-y-1/2 z-20 h-[98px] sm:h-[108px] aspect-[2/3] rounded-lg overflow-hidden shadow-2xl shadow-black/80 transition-shadow cursor-pointer hover:ring-1 hover:ring-white/40 bg-black/50 border border-white/10 isolated-widget"
+          >
+            <div className="card-shine-container">
+              <div className="card-shine-beam" />
+            </div>
+            {coverSrc ? (
+              isVideoSrc(coverSrc) ? (
                 <video
                   ref={(el) => {
                     if (el) {
@@ -1245,49 +1350,50 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                       if (el.paused) el.play().catch(() => {});
                     }
                   }}
-                  src={logoSrc}
-                  poster={getStaticFallbackCover(logoSrc)}
+                  src={coverSrc}
+                  poster={getStaticFallbackCover(coverSrc)}
                   autoPlay
                   loop
                   muted
                   playsInline
-                  onLoadedData={(e) => {
-                    const el = e.currentTarget;
-                    el.defaultMuted = true;
-                    el.muted = true;
-                    if (el.paused) el.play().catch(() => {});
-                  }}
-                  className="w-full h-full max-w-full max-h-full object-contain object-left-top drop-shadow-[0_6px_24px_rgba(0,0,0,0.95)]"
+                  width={300}
+                  height={450}
+                  className="w-full h-full object-cover pointer-events-none"
                 />
               ) : (
                 <img
-                  src={logoSrc}
+                  src={coverSrc}
                   alt={game.title}
+                  width={300}
+                  height={450}
                   decoding="async"
-                  className="w-full h-full max-w-full max-h-full object-contain object-left-top drop-shadow-[0_6px_24px_rgba(0,0,0,0.95)]"
+                  className="w-full h-full object-cover"
                   onError={(e) => {
                     const target = e.currentTarget;
                     if (target.src.includes(".webp")) {
                       target.src = target.src.replace(/\.webp$/i, ".png");
-                    } else {
-                      target.style.display = "none";
                     }
                   }}
                 />
-              )}
-            </div>
-          ) : null}
+              )
+            ) : (
+              <div className="w-full h-full flex flex-col items-center justify-center text-slate-500 p-1.5 text-center">
+                <PlatformIcon platform={game.platforms?.[0] || game.source} className="w-6 h-6 mb-1" />
+                <span className="text-[9px]">No Poster</span>
+              </div>
+            )}
+          </div>
 
-          {/* Foreground Header Content: Shifted ~100px Down from Bottom of Hero */}
+          {/* Desktop (lg+) Foreground Header Content: Exact Original FusionX Shifted ~100px Down */}
           <div
             key={`header_${game.id}`}
             data-theme-part="hero-meta"
-            className="absolute inset-0 translate-y-[100px] px-6 lg:px-8 pb-4 flex items-end justify-between gap-6 z-10 pointer-events-none animate-game-switch"
+            className="hidden lg:flex absolute inset-0 translate-y-[100px] px-8 pb-4 items-end justify-between gap-6 z-10 pointer-events-none animate-game-switch"
           >
             {/* Left Column: Title + Ratings + Genres */}
-            <div className="flex-1 min-w-0 space-y-2 pointer-events-auto">
+            <div className="flex-1 min-w-0 space-y-1.5 lg:space-y-2 pointer-events-auto">
               {/* Game Title with Client Icon */}
-              <div className="flex items-center space-x-2">
+              <div className="flex items-center space-x-1.5 lg:space-x-2">
                 {iconSrc ? (
                   <img
                     src={iconSrc}
@@ -1303,13 +1409,13 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                 ) : (
                   <PlatformIcon platform={game.platforms?.[0] || game.source} className="w-3.5 h-3.5 text-slate-300 shrink-0" />
                 )}
-                <h1 className="text-sm sm:text-base font-bold uppercase tracking-wider text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] truncate">
+                <h1 className="text-xs sm:text-sm lg:text-base font-bold uppercase tracking-wider text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] truncate">
                   {game.title}
                 </h1>
               </div>
 
               {/* Ratings, Year, Platform Row - Clean Playnite aesthetic */}
-              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-200 font-semibold drop-shadow">
+              <div className="flex flex-wrap items-center gap-1.5 lg:gap-2 text-[11px] lg:text-xs text-slate-200 font-semibold drop-shadow">
                 {/* User Score / Personal Rating */}
                 {game.user_rating ? (
                   <div
@@ -1367,9 +1473,9 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
 
                 {/* Not Installed Cloud Badge */}
                 {!activeGame.is_installed && (
-                  <span className="px-2 py-0.5 rounded bg-black/60 border border-slate-700 text-slate-300 text-[10px] font-bold flex items-center space-x-1 shadow-sm">
-                    <Cloud className="w-3 h-3 text-slate-400" />
-                    <span>NOT INSTALLED ({activeGame.source.toUpperCase()})</span>
+                  <span className="px-1.5 lg:px-2 py-0.5 rounded bg-black/60 border border-slate-700 text-slate-300 text-[9px] lg:text-[10px] font-bold inline-flex items-center space-x-1 shadow-sm whitespace-nowrap max-w-full">
+                    <Cloud className="w-2.5 h-2.5 lg:w-3 lg:h-3 text-slate-400 shrink-0" />
+                    <span className="truncate">NOT INSTALLED ({activeGame.source.toUpperCase()})</span>
                   </span>
                 )}
               </div>
@@ -1397,20 +1503,20 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
               </div>
             </div>
 
-            {/* Right Column: Action Widgets (Horizontal) + Anchored Cover Poster (200px wide, no line border) */}
-            <div className="flex items-end space-x-3 shrink-0 pointer-events-auto">
+            {/* Right Column: Action Widgets (Horizontal) + Anchored Cover Poster */}
+            <div className="flex items-end space-x-2 lg:space-x-3 shrink-0 pointer-events-auto">
               {/* Horizontal Widget Action Buttons (IN-GAME, PLATFORMS, VIDEO ON side-by-side with subtle line border & opacity) */}
-              <div data-theme-part="platform-cells" className="flex items-center space-x-2 justify-end pb-0.5">
+              <div data-theme-part="platform-cells" className="flex items-center space-x-1.5 lg:space-x-2 justify-end pb-0.5">
                 {/* Live In-Game Player Count Box */}
                 {playerCount !== null && (
                   <div
                     title="Live active concurrent players"
-                    className="w-14 h-12 bg-black/35 border border-white/15 hover:border-white/25 rounded-xl flex flex-col items-center justify-center p-1 shadow-lg text-center transition-colors"
+                    className="w-11 h-10 lg:w-14 lg:h-12 bg-black/35 border border-white/15 hover:border-white/25 rounded-lg lg:rounded-xl flex flex-col items-center justify-center p-1 shadow-lg text-center transition-colors shrink-0"
                   >
-                    <div className="text-[11px] font-bold text-white font-mono leading-none">
+                    <div className="text-[10px] lg:text-[11px] font-bold text-white font-mono leading-none">
                       {playerCount > 9999 ? `${Math.round(playerCount / 1000)}k` : playerCount}
                     </div>
-                    <div className="text-[7px] font-bold text-emerald-400 tracking-wider uppercase mt-1">
+                    <div className="text-[6.5px] lg:text-[7px] font-bold text-emerald-400 tracking-wider uppercase mt-0.5 lg:mt-1 whitespace-nowrap">
                       IN-GAME
                     </div>
                   </div>
@@ -1432,7 +1538,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                           ? `${plat.title} (Installed on PC) — Click to select`
                           : `${plat.title} (Cloud / Not Installed) — Click to select`
                       }
-                      className={`w-14 h-12 rounded-xl flex flex-col items-center justify-center p-1 text-center transition-all cursor-pointer ${
+                      className={`w-11 h-10 lg:w-14 lg:h-12 rounded-lg lg:rounded-xl flex flex-col items-center justify-center p-1 text-center transition-all cursor-pointer shrink-0 ${
                         isActive
                           ? "bg-white/20 border-2 border-white shadow-[0_0_15px_rgba(255,255,255,0.35)] text-white scale-105"
                           : plat.isInstalled
@@ -1442,7 +1548,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                     >
                       {plat.icon}
                       <div
-                        className={`text-[7px] font-bold tracking-wider uppercase mt-1 truncate max-w-full px-0.5 ${
+                        className={`text-[6.5px] lg:text-[7px] font-bold tracking-wider uppercase mt-0.5 lg:mt-1 truncate max-w-full px-0.5 ${
                           isActive
                             ? "text-white font-black"
                             : plat.isInstalled
@@ -1457,7 +1563,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                 })}
               </div>
 
-              {/* Anchored Vertical Cover Poster - 200px wide, no line border */}
+              {/* Anchored Vertical Cover Poster - Compact below lg, original 200px on desktop lg+ */}
               <div
                 role="button"
                 data-gamepad-atomic="true"
@@ -1478,7 +1584,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                   }
                 }}
                 title="Left click to change artwork, right click for options"
-                className="group relative w-[170px] sm:w-[185px] lg:w-[200px] aspect-[2/3] rounded-xl overflow-hidden shadow-2xl transition-shadow cursor-pointer hover:ring-1 hover:ring-white/40 hover:shadow-black/80 bg-black/40 shrink-0 border-0 isolated-widget"
+                className="group relative w-[56px] sm:w-[62px] lg:w-[200px] aspect-[2/3] rounded-md lg:rounded-xl overflow-hidden shadow-2xl transition-shadow cursor-pointer hover:ring-1 hover:ring-white/40 hover:shadow-black/80 bg-black/40 shrink-0 border-0 isolated-widget"
               >
                 {/* FusionX Corner-to-Corner Shine Overlay */}
                 <div className="card-shine-container">
@@ -1547,10 +1653,201 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
           </div>
         </div>
 
+        {/* Compact (< lg) Scaled (~55-60%) Metadata + Platform Cells & Scrollable Stats Block below Hero */}
+        <div
+          key={`compact_meta_${game.id}`}
+          className="lg:hidden px-3 pt-0.5 pb-1 space-y-1.5 animate-game-switch"
+        >
+          {/* Balanced Left Metadata + Right Platform Cells Row */}
+          <div className="flex flex-wrap sm:flex-nowrap items-end justify-between gap-x-2 gap-y-1.5">
+            {/* Left: Title + Scores + Genres */}
+            <div className="flex-1 min-w-0 space-y-0.5">
+              <div className="flex items-center space-x-1.5">
+                {iconSrc ? (
+                  <img
+                    src={iconSrc}
+                    alt=""
+                    width={13}
+                    height={13}
+                    decoding="async"
+                    className="w-3 h-3 rounded object-contain shrink-0 drop-shadow"
+                    onError={(e) => {
+                      (e.target as HTMLElement).style.display = "none";
+                    }}
+                  />
+                ) : (
+                  <PlatformIcon platform={game.platforms?.[0] || game.source} className="w-3 h-3 text-slate-300 shrink-0" />
+                )}
+                <h1 className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-white leading-tight truncate drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]">
+                  {game.title}
+                </h1>
+              </div>
+
+              {/* Compact inline ratings + year + cloud pill */}
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] text-slate-300 font-semibold">
+                {game.user_rating ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenEdit(activeGame)}
+                    className="inline-flex items-center space-x-0.5 text-amber-300 hover:opacity-80 cursor-pointer"
+                    title={`User Score: ${game.user_rating}`}
+                  >
+                    <Star className="w-2.5 h-2.5 fill-amber-300 text-amber-300" />
+                    <span className="font-bold">{game.user_rating}</span>
+                  </button>
+                ) : null}
+
+                {game.community_score ? (
+                  <span className="inline-flex items-center space-x-0.5 text-white" title={`Community Score: ${game.community_score}%`}>
+                    <Star className="w-2.5 h-2.5 fill-white/80 text-white/80" />
+                    <span className="font-bold">{game.community_score}</span>
+                  </span>
+                ) : null}
+
+                {game.critic_score ? (
+                  <span className="inline-flex items-center space-x-0.5 text-slate-200" title={`Critic Score: ${game.critic_score}`}>
+                    <span className="text-[9.5px] text-slate-400 font-bold">MC</span>
+                    <span className="font-bold">{game.critic_score}</span>
+                  </span>
+                ) : null}
+
+                {formatReleaseYear(game.release_date) && (
+                  <span className="text-slate-300 font-semibold">
+                    {formatReleaseYear(game.release_date)}
+                  </span>
+                )}
+
+                {!activeGame.is_installed && (
+                  <span className="px-1.5 py-0.5 rounded bg-black/50 border border-white/10 text-slate-300 text-[9px] font-bold inline-flex items-center space-x-1 whitespace-nowrap">
+                    <Cloud className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                    <span>NOT INSTALLED ({activeGame.source.toUpperCase()})</span>
+                  </span>
+                )}
+              </div>
+
+              {/* Genre Pills */}
+              {game.genres.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                  {game.genres.slice(0, 4).map((g) => {
+                    const isSelected = selectedGenres?.includes(g);
+                    return (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => onToggleGenre?.(g)}
+                        title={`Filter by ${g}`}
+                        className={`px-2 py-0.5 rounded-md text-[9.5px] font-extrabold uppercase tracking-wider shadow-sm transition-colors cursor-pointer ${
+                          isSelected
+                            ? "bg-white text-zinc-950 font-black ring-1 ring-white"
+                            : "bg-black/35 border border-white/15 text-white hover:bg-white/15 hover:border-white/30"
+                        }`}
+                      >
+                        {g}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Right: Platform / Store Cells right-aligned cleanly beside metadata */}
+            {(playerCount !== null || platformBadges.length > 0) && (
+              <div data-theme-part="platform-cells" className="flex items-center justify-end gap-1.5 shrink-0 flex-wrap max-w-full sm:max-w-[52%]">
+                {playerCount !== null && (
+                  <div
+                    title="Live active concurrent players"
+                    className="h-7 min-w-[36px] px-1 bg-black/35 border border-white/15 rounded-md flex flex-col items-center justify-center text-center shrink-0"
+                  >
+                    <div className="text-[9px] font-bold text-white font-mono leading-none">
+                      {playerCount > 9999 ? `${Math.round(playerCount / 1000)}k` : playerCount}
+                    </div>
+                    <div className="text-[6px] font-bold text-emerald-400 tracking-wider uppercase mt-0.5 whitespace-nowrap">
+                      IN-GAME
+                    </div>
+                  </div>
+                )}
+
+                {platformBadges.map((plat) => {
+                  const badgeKey = plat.id + "_" + plat.gameId;
+                  const isActive = activeBadge
+                    ? activeBadge.id + "_" + activeBadge.gameId === badgeKey
+                    : false;
+                  return (
+                    <button
+                      key={`compact_${badgeKey}`}
+                      type="button"
+                      onClick={() => setSelectedBadgeKey(badgeKey)}
+                      className={`h-7 min-w-[36px] px-1 rounded-md flex flex-col items-center justify-center text-center transition-all cursor-pointer shrink-0 ${
+                        isActive
+                          ? "bg-white/20 border-2 border-white shadow-[0_0_10px_rgba(255,255,255,0.3)] text-white"
+                          : plat.isInstalled
+                          ? "bg-white/[0.08] border border-white/40 text-white/90 opacity-85"
+                          : "bg-black/35 border border-white/10 text-slate-400 opacity-65"
+                      }`}
+                    >
+                      <span className="scale-75 flex items-center justify-center leading-none">{plat.icon}</span>
+                      <div
+                        className={`text-[6px] font-bold tracking-wider uppercase leading-none truncate max-w-[40px] ${
+                          isActive ? "text-white font-black" : plat.isInstalled ? "text-slate-100" : "text-slate-400"
+                        }`}
+                      >
+                        {plat.label}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Compact Scrollable Stats Strip (Status / Last Played / Time Played) */}
+          <div className="grid grid-cols-3 gap-1.5 px-2 py-1 rounded-lg bg-white/[0.04] border border-white/10">
+            <div className="flex items-center space-x-1.5 min-w-0">
+              {effectiveStatus.iconName === "Crown" && <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+              {effectiveStatus.iconName === "ShieldCheck" && <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+              {effectiveStatus.iconName === "Target" && <Target className="w-3.5 h-3.5 text-purple-400 shrink-0" />}
+              {effectiveStatus.iconName === "Flame" && <Flame className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
+              {effectiveStatus.iconName === "Clock" && <Clock className="w-3.5 h-3.5 text-orange-400 shrink-0" />}
+              {effectiveStatus.iconName === "CircleDot" && <CircleDot className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
+              <div className="min-w-0">
+                <div className="text-[8px] text-slate-400 uppercase font-bold tracking-wider flex items-center gap-1">
+                  <span>Status</span>
+                  {effectiveStatus.isAuto && (
+                    <span className="text-[7px] px-1 rounded bg-white/10 text-zinc-300 font-mono">Auto</span>
+                  )}
+                </div>
+                <div className="font-extrabold text-slate-100 text-[11px] truncate leading-tight">
+                  {effectiveStatus.status}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center space-x-1.5 min-w-0">
+              <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[8px] text-slate-400 uppercase font-bold tracking-wider">Last Played</div>
+                <div className="font-extrabold text-slate-100 font-mono text-[11px] truncate leading-tight">
+                  {formatLastPlayed(activeGame.last_played, lastPlayedDateFormat)}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center space-x-1.5 min-w-0">
+              <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[8px] text-slate-400 uppercase font-bold tracking-wider">Time Played</div>
+                <div className="font-extrabold text-slate-100 font-mono text-[11px] truncate leading-tight">
+                  {formatPlaytime(activeGame.playtime_seconds)}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
 
 
-        {/* Main Workspace: 2-Column Layout (Gap to Top Section: 24px) */}
-        <div className="px-6 pt-2 pb-5 lg:px-8 grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+        {/* Main Workspace: 2-Column Layout */}
+        <div className="px-3.5 lg:px-8 pt-2 pb-5 grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6">
           {/* Left Column: Media Showcase + 3 Tabs (Overview, Achievements, News) (~65%) */}
           <div className="lg:col-span-7 xl:col-span-8 space-y-5">
             {/* Media Showcase: Video Trailer (NO still image fallback, hidden completely when no trailer) */}
@@ -1572,6 +1869,18 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                           className="w-full h-full border-0 rounded-xl"
                           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                           allowFullScreen
+                          onLoad={(e) => {
+                            try {
+                              e.currentTarget.contentWindow?.postMessage(
+                                JSON.stringify({
+                                  event: "command",
+                                  func: "setVolume",
+                                  args: [Math.max(0, Math.min(100, Math.round(trailerVolume)))],
+                                }),
+                                "*"
+                              );
+                            } catch {}
+                          }}
                         />
                       );
                     }
@@ -1583,6 +1892,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                         controls
                         autoPlay={trailerAutoplay}
                         muted={trailerMuted}
+                        volume={trailerVolume}
                         loop
                         className="w-full h-full object-cover rounded-xl"
                       />
@@ -1642,12 +1952,12 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
             <div
               data-theme-part="details-tabs"
               data-gamepad-tabs="true"
-              className="border-b border-white/10 flex items-center space-x-8 select-none pt-2"
+              className="border-b border-white/10 flex items-center space-x-4 lg:space-x-8 select-none pt-0.5 lg:pt-2 overflow-x-auto lg:overflow-visible"
             >
               <button
                 onClick={() => setActiveTab("overview")}
                 data-gamepad-tab-active={activeTab === "overview" ? "true" : undefined}
-                className={`pb-3 text-xs font-bold uppercase tracking-wider transition-all cursor-pointer relative ${
+                className={`pb-1.5 lg:pb-3 text-[10px] lg:text-xs font-bold uppercase tracking-wider transition-all cursor-pointer relative ${
                   activeTab === "overview"
                     ? "text-white"
                     : "text-slate-400 hover:text-slate-200"
@@ -1665,7 +1975,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
               <button
                 onClick={() => setActiveTab("achievements")}
                 data-gamepad-tab-active={activeTab === "achievements" ? "true" : undefined}
-                className={`pb-3 text-xs font-bold uppercase tracking-wider transition-all cursor-pointer relative ${
+                className={`pb-1.5 lg:pb-3 text-[10px] lg:text-xs font-bold uppercase tracking-wider transition-all cursor-pointer relative ${
                   activeTab === "achievements"
                     ? "text-white"
                     : "text-slate-400 hover:text-slate-200"
@@ -1683,7 +1993,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
               <button
                 onClick={() => setActiveTab("news")}
                 data-gamepad-tab-active={activeTab === "news" ? "true" : undefined}
-                className={`pb-3 text-xs font-bold uppercase tracking-wider transition-all cursor-pointer relative flex items-center space-x-2 ${
+                className={`pb-1.5 lg:pb-3 text-[10px] lg:text-xs font-bold uppercase tracking-wider transition-all cursor-pointer relative flex items-center space-x-1.5 lg:space-x-2 ${
                   activeTab === "news"
                     ? "text-white"
                     : "text-slate-400 hover:text-slate-200"
@@ -1718,7 +2028,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
 
               {/* Tab 2: Achievements (Full Showcase) */}
               {activeTab === "achievements" && (
-                <AchievementsTab key={activeGame.id} game={activeGame} />
+                <AchievementsTab key={achievementTargetGame.id} game={achievementTargetGame} />
               )}
 
               {/* Tab 3: News & Activity Feed (Terraria Style) */}
@@ -2256,8 +2566,8 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
 
             {/* 3. Quick Achievements Showcase Widget */}
             <AchievementsQuickWidget
-              key={activeGame.id}
-              game={activeGame}
+              key={achievementTargetGame.id}
+              game={achievementTargetGame}
               onOpenFullAchievements={() => setActiveTab("achievements")}
             />
           </div>
@@ -2265,53 +2575,54 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
       </div>
       </div>
 
-      {/* Floating Bottom Stats & Action Launch Bar - Exactly matching Playnite FusionX: No Black Box, No Border Line, Scaled Controls (~200x48 Play button, w-12 buttons, large stats) */}
-      <div data-theme-part="floating-action-bar" className="absolute bottom-0 inset-x-0 h-20 px-6 lg:px-8 pb-4 flex items-end justify-between select-none z-30 pointer-events-none bg-transparent">
-        {/* Left Side: Stats (Completion Status, Last Played, Time Played - Clean and Scaled to Match Bottom Bar Enlargement) */}
+      {/* Floating Bottom Stats & Action Launch Bar - Slim 46px single-row on Compact (< lg), original FusionX scale on lg+ */}
+      <div data-theme-part="floating-action-bar" className="absolute bottom-0 inset-x-0 h-[46px] lg:h-20 px-3 lg:px-8 pb-1.5 lg:pb-4 flex items-center lg:items-end justify-between gap-2 lg:gap-4 select-none z-30 pointer-events-none bg-gradient-to-t from-black/80 via-black/45 to-transparent lg:bg-none">
+        {/* Left Side (Desktop lg+): Stats (Completion Status, Last Played, Time Played) */}
         <div
           key={`stats_${activeGame.id}`}
-          className="flex items-center space-x-10 text-slate-300 pointer-events-auto animate-game-switch"
+          className="hidden lg:flex items-center space-x-10 text-slate-300 pointer-events-auto animate-game-switch min-w-0"
         >
           {/* Completion Status */}
-          <div className="flex items-center space-x-3">
-            {effectiveStatus.iconName === "Crown" && <Crown className="w-6 h-6 text-amber-400 shrink-0" />}
-            {effectiveStatus.iconName === "ShieldCheck" && <ShieldCheck className="w-6 h-6 text-emerald-400 shrink-0" />}
-            {effectiveStatus.iconName === "Target" && <Target className="w-6 h-6 text-purple-400 shrink-0" />}
-            {effectiveStatus.iconName === "Flame" && <Flame className="w-6 h-6 text-cyan-400 shrink-0" />}
-            {effectiveStatus.iconName === "Clock" && <Clock className="w-6 h-6 text-orange-400 shrink-0" />}
-            {effectiveStatus.iconName === "CircleDot" && <CircleDot className="w-6 h-6 text-slate-400 shrink-0" />}
+          <div className="flex items-center space-x-1.5 lg:space-x-3 shrink-0">
+            {effectiveStatus.iconName === "Crown" && <Crown className="w-4 h-4 lg:w-6 lg:h-6 text-amber-400 shrink-0" />}
+            {effectiveStatus.iconName === "ShieldCheck" && <ShieldCheck className="w-4 h-4 lg:w-6 lg:h-6 text-emerald-400 shrink-0" />}
+            {effectiveStatus.iconName === "Target" && <Target className="w-4 h-4 lg:w-6 lg:h-6 text-purple-400 shrink-0" />}
+            {effectiveStatus.iconName === "Flame" && <Flame className="w-4 h-4 lg:w-6 lg:h-6 text-cyan-400 shrink-0" />}
+            {effectiveStatus.iconName === "Clock" && <Clock className="w-4 h-4 lg:w-6 lg:h-6 text-orange-400 shrink-0" />}
+            {effectiveStatus.iconName === "CircleDot" && <CircleDot className="w-4 h-4 lg:w-6 lg:h-6 text-slate-400 shrink-0" />}
             <div>
-              <div className="text-xs text-slate-400 uppercase font-bold tracking-wider flex items-center space-x-1.5">
-                <span>Completion Status</span>
+              <div className="text-[9px] lg:text-xs text-slate-400 uppercase font-bold tracking-wider flex items-center space-x-1 lg:space-x-1.5 whitespace-nowrap">
+                <span className="lg:hidden">Status</span>
+                <span className="hidden lg:inline">Completion Status</span>
                 {effectiveStatus.isAuto && (
-                  <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-white/10 text-zinc-300 font-mono font-medium tracking-normal border border-white/10">
+                  <span className="text-[8px] lg:text-[9px] px-1 lg:px-1.5 py-0.5 rounded-full bg-white/10 text-zinc-300 font-mono font-medium tracking-normal border border-white/10">
                     Auto
                   </span>
                 )}
               </div>
-              <div className="font-extrabold text-slate-100 text-base">
+              <div className="font-extrabold text-slate-100 text-xs lg:text-base whitespace-nowrap">
                 {effectiveStatus.status}
               </div>
             </div>
           </div>
 
           {/* Last Played */}
-          <div className="flex items-center space-x-3">
-            <Calendar className="w-6 h-6 text-slate-400 shrink-0" />
+          <div className="flex items-center space-x-1.5 lg:space-x-3 shrink-0">
+            <Calendar className="w-4 h-4 lg:w-6 lg:h-6 text-slate-400 shrink-0" />
             <div>
-              <div className="text-xs text-slate-400 uppercase font-bold tracking-wider">Last Played</div>
-              <div className="font-extrabold text-slate-100 font-mono text-base">
+              <div className="text-[9px] lg:text-xs text-slate-400 uppercase font-bold tracking-wider whitespace-nowrap">Last Played</div>
+              <div className="font-extrabold text-slate-100 font-mono text-xs lg:text-base whitespace-nowrap">
                 {formatLastPlayed(activeGame.last_played, lastPlayedDateFormat)}
               </div>
             </div>
           </div>
 
           {/* Time Played */}
-          <div className="flex items-center space-x-3">
-            <Clock className="w-6 h-6 text-slate-400 shrink-0" />
+          <div className="flex items-center space-x-1.5 lg:space-x-3 shrink-0">
+            <Clock className="w-4 h-4 lg:w-6 lg:h-6 text-slate-400 shrink-0" />
             <div>
-              <div className="text-xs text-slate-400 uppercase font-bold tracking-wider">Time Played</div>
-              <div className="font-extrabold text-slate-100 font-mono text-base">
+              <div className="text-[9px] lg:text-xs text-slate-400 uppercase font-bold tracking-wider whitespace-nowrap">Time Played</div>
+              <div className="font-extrabold text-slate-100 font-mono text-xs lg:text-base whitespace-nowrap">
                 {formatPlaytime(activeGame.playtime_seconds)}
               </div>
             </div>
@@ -2319,19 +2630,19 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
         </div>
 
         {/* Right Side: Action buttons + Large Play / Install Button */}
-        <div className="flex items-center space-x-3 pointer-events-auto">
+        <div className="flex items-center space-x-1.5 lg:space-x-3 pointer-events-auto shrink-0 ml-auto">
           {/* 1. Star (Favorite) Button */}
           <button
             onClick={() => onToggleFavorite(game.id)}
             title={game.is_favorite ? "Remove from Favorites" : "Add to Favorites"}
-            className={`w-12 h-12 rounded-full border transition-colors flex items-center justify-center cursor-pointer shadow-lg group ${
+            className={`w-8 h-8 lg:w-12 lg:h-12 rounded-full border transition-colors flex items-center justify-center cursor-pointer shadow-lg group ${
               game.is_favorite
                 ? "bg-amber-400/15 text-amber-400 border-amber-400/30 hover:bg-amber-400/25 hover:border-amber-400/50"
                 : "bg-white/[0.07] text-slate-300 border-white/10 hover:text-white hover:bg-white/15"
             }`}
           >
             <Star
-              className={`w-4.5 h-4.5 transition-transform group-hover:scale-110 ${
+              className={`w-3.5 h-3.5 lg:w-4.5 lg:h-4.5 transition-transform group-hover:scale-110 ${
                 game.is_favorite ? "fill-amber-400 text-amber-400" : "text-slate-300 group-hover:text-amber-300"
               }`}
             />
@@ -2350,13 +2661,13 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                 }
               }}
               title="More Actions"
-              className={`w-12 h-12 rounded-full border transition-colors flex items-center justify-center cursor-pointer shadow-lg ${
+              className={`w-8 h-8 lg:w-12 lg:h-12 rounded-full border transition-colors flex items-center justify-center cursor-pointer shadow-lg ${
                 isActionMenuOpen
                   ? "bg-white/20 text-white border-white/40"
                   : "bg-white/[0.07] text-slate-300 border-white/10 hover:text-white hover:bg-white/15"
               }`}
             >
-              <MoreHorizontal className="w-4.5 h-4.5" />
+              <MoreHorizontal className="w-3.5 h-3.5 lg:w-4.5 lg:h-4.5" />
             </button>
 
             {/* Context Dropdown Popover */}
@@ -2495,9 +2806,9 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
           <button
             onClick={() => onOpenEdit(activeGame)}
             title="Game Properties"
-            className="w-12 h-12 rounded-full bg-white/[0.07] hover:bg-white/15 text-slate-300 hover:text-white border border-white/10 flex items-center justify-center transition-colors cursor-pointer shadow-lg"
+            className="w-8 h-8 lg:w-12 lg:h-12 rounded-full bg-white/[0.07] hover:bg-white/15 text-slate-300 hover:text-white border border-white/10 flex items-center justify-center transition-colors cursor-pointer shadow-lg"
           >
-            <Settings className="w-4.5 h-4.5" />
+            <Settings className="w-3.5 h-3.5 lg:w-4.5 lg:h-4.5" />
           </button>
 
           {/* 4. Big Play / Dual Launch Split 80/20 Button */}
@@ -2506,7 +2817,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
               data-gamepad-primary-action="true"
               onClick={() => setIsExitModalOpen(true)}
               title="Game is running. Click to exit."
-              className="w-[200px] h-12 rounded-full flex items-center justify-center space-x-2 text-sm font-bold tracking-wider uppercase transition-all shadow-lg cursor-pointer bg-emerald-500/15 hover:bg-rose-500/20 text-emerald-300 hover:text-rose-200 border border-emerald-500/30 hover:border-rose-500/40 group/run"
+              className="px-4 lg:px-0 w-auto lg:w-[200px] h-9 lg:h-12 rounded-full flex items-center justify-center space-x-2 text-xs lg:text-sm font-bold tracking-wider uppercase transition-all shadow-lg cursor-pointer bg-emerald-500/15 hover:bg-rose-500/20 text-emerald-300 hover:text-rose-200 border border-emerald-500/30 hover:border-rose-500/40 group/run"
             >
               <div className="w-2.5 h-2.5 rounded-full bg-emerald-400 group-hover/run:bg-rose-400 animate-pulse shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
               <span className="group-hover/run:hidden">Running</span>
@@ -2528,9 +2839,9 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                 }
               }}
               disabled={isLaunching}
-              className="w-[200px] h-12 rounded-full flex items-center justify-center space-x-2.5 text-sm font-black tracking-wider uppercase transition-all shadow-xl cursor-pointer bg-white text-slate-950 play-btn-glow"
+              className="px-4 lg:px-0 w-auto lg:w-[200px] h-9 lg:h-12 rounded-full flex items-center justify-center space-x-2 lg:space-x-2.5 text-xs lg:text-sm font-black tracking-wider uppercase transition-all shadow-xl cursor-pointer bg-white text-slate-950 play-btn-glow"
             >
-              <Download className="w-4.5 h-4.5" />
+              <Download className="w-3.5 h-3.5 lg:w-4.5 lg:h-4.5" />
               <span>Install</span>
               {isControllerActive && (
                 <ControllerGlyph
@@ -2545,9 +2856,10 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
             </button>
           ) : (() => {
             const pluginPlayActions = pluginRuntime.getPlayActionsForGame(activeGame);
-            const hasUserPlayActions = Boolean(activeGame.play_actions && activeGame.play_actions.length > 0);
+            const osPlayActions = filterPlayActionsForCurrentOs(activeGame.play_actions);
+            const hasUserPlayActions = osPlayActions.length > 0;
             const hasSplitPlayActions = hasUserPlayActions || pluginPlayActions.length > 0;
-            const userPrimaryAction = activeGame.play_actions?.find((a) => a.is_primary);
+            const userPrimaryAction = getPrimaryPlayActionForCurrentOs(activeGame.play_actions);
             const pluginPrimaryAction = !userPrimaryAction
               ? pluginPlayActions.find((a) => a.isPrimary)
               : undefined;
@@ -2559,7 +2871,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                   data-gamepad-primary-action="true"
                   onClick={() => onLaunch(activeGame)}
                   disabled={isLaunching}
-                  className={`w-[200px] h-12 rounded-full flex items-center justify-center space-x-2.5 text-sm font-black tracking-wider uppercase transition-all shadow-xl cursor-pointer ${
+                  className={`px-4 lg:px-0 w-auto lg:w-[200px] h-9 lg:h-12 rounded-full flex items-center justify-center space-x-2 lg:space-x-2.5 text-xs lg:text-sm font-black tracking-wider uppercase transition-all shadow-xl cursor-pointer ${
                     isLaunching
                       ? "bg-white text-slate-950 cursor-wait launching-pulse"
                       : "bg-white text-slate-950 play-btn-glow"
@@ -2567,12 +2879,32 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                 >
                   {isLaunching ? (
                     <>
-                      <Loader2 className="w-4 h-4 animate-spin text-slate-950" />
+                      <Loader2 className="w-3.5 h-3.5 lg:w-4 lg:h-4 animate-spin text-slate-950" />
                       <span>LAUNCHING...</span>
                     </>
+                  ) : activeGame.needs_update ? (
+                    <div className="flex flex-col items-center justify-center leading-none">
+                      <div className="flex items-center space-x-1.5 lg:space-x-2">
+                        <Play className="w-3.5 h-3.5 lg:w-4 lg:h-4 fill-slate-950 text-slate-950" />
+                        <span>Play</span>
+                        {isControllerActive && (
+                          <ControllerGlyph
+                            action={activeZone === "game-details" ? "confirm" : "launch"}
+                            profile={glyphProfile}
+                            customBindings={customBindings}
+                            nintendoSwap={nintendoSwap}
+                            size="xs"
+                            className="ml-0.5"
+                          />
+                        )}
+                      </div>
+                      <span className="text-[9px] font-semibold tracking-normal normal-case text-slate-600 mt-0.5">
+                        Update available
+                      </span>
+                    </div>
                   ) : (
                     <>
-                      <Play className="w-4.5 h-4.5 fill-slate-950 text-slate-950" />
+                      <Play className="w-3.5 h-3.5 lg:w-4.5 lg:h-4.5 fill-slate-950 text-slate-950" />
                       <span>Play</span>
                       {isControllerActive && (
                         <ControllerGlyph
@@ -2593,7 +2925,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
             return (
               /* 80/20 Split Play Button for Games with Multiple Play Actions */
               <div className="relative" ref={playActionsDropdownRef} data-plugin-rev={pluginRevision}>
-                <div className="w-[220px] h-12 rounded-full flex overflow-hidden shadow-xl play-btn-glow bg-white text-slate-950 font-black">
+                <div className="w-[132px] lg:w-[220px] h-9 lg:h-12 rounded-full flex overflow-hidden shadow-xl play-btn-glow bg-white text-slate-950 font-black">
                   {/* 80% Play Primary Action */}
                   <button
                     data-gamepad-primary-action="true"
@@ -2608,6 +2940,26 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                         <Loader2 className="w-4 h-4 animate-spin text-slate-950" />
                         <span>LAUNCHING...</span>
                       </>
+                    ) : activeGame.needs_update ? (
+                      <div className="flex flex-col items-center justify-center leading-none">
+                        <div className="flex items-center space-x-1.5">
+                          <Play className="w-4 h-4 fill-slate-950 text-slate-950" />
+                          <span>Play</span>
+                          {isControllerActive && (
+                            <ControllerGlyph
+                              action={activeZone === "game-details" ? "confirm" : "launch"}
+                              profile={glyphProfile}
+                              customBindings={customBindings}
+                              nintendoSwap={nintendoSwap}
+                              size="xs"
+                              className="ml-0.5"
+                            />
+                          )}
+                        </div>
+                        <span className="text-[9px] font-semibold tracking-normal normal-case text-slate-600 mt-0.5">
+                          Update available
+                        </span>
+                      </div>
                     ) : (
                       <>
                         <Play className="w-4.5 h-4.5 fill-slate-950 text-slate-950" />
@@ -2672,8 +3024,8 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                       )}
                     </button>
 
-                    {/* Configured User Actions */}
-                    {(activeGame.play_actions || []).map((act) => (
+                    {/* Configured User Actions (OS-aware) */}
+                    {osPlayActions.map((act) => (
                       <button
                         key={act.id}
                         onClick={() => {

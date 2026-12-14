@@ -22,6 +22,13 @@ pub struct GameAction {
     pub working_dir: Option<String>,
     #[serde(default)]
     pub is_primary: bool,
+    /// Optional OS scope ("linux" | "windows" | "android" | None = any OS) so PC & Android
+    /// play actions can coexist cleanly on the same cloud-synced game.
+    #[serde(default)]
+    pub platform: Option<String>,
+    /// Optional configured console/emulator profile ID when launching a ROM/NUP via a specific runner.
+    #[serde(default)]
+    pub emulator_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -95,4 +102,6 @@ pub struct Game {
     pub last_played_device_id: Option<String>,
     #[serde(default)]
     pub played_on_other_device: bool,
+    #[serde(default)]
+    pub needs_update: bool,
 }

@@ -1,0 +1,2 @@
+-keep class com.openplay.app.OpenPlayCore { *; }
+-keep interface com.openplay.app.OpenPlayCore$EventCallback { *; }
