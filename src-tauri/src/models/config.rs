@@ -16,6 +16,8 @@ pub struct AppConfig {
     pub view_mode: Option<String>,
     pub card_width: Option<f64>,
     pub grid_width_percent: Option<f64>,
+    #[serde(default)]
+    pub ui_scale: Option<String>,
     pub last_selected_game_id: Option<String>,
 
     // Filters & Sorting
@@ -122,6 +124,7 @@ impl Default for AppConfig {
             view_mode: Some("split".to_string()),
             card_width: Some(108.0),
             grid_width_percent: Some(52.0),
+            ui_scale: Some("Auto".to_string()),
             last_selected_game_id: None,
             status_filter: Some("all".to_string()),
             sort_by: Some("playtime".to_string()),

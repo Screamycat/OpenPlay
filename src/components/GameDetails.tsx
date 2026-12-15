@@ -1110,11 +1110,11 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
     <div
       data-theme-part="game-details"
       data-gamepad-zone="game-details"
-      className="relative flex-1 w-full h-full bg-transparent overflow-hidden select-text font-sans"
+      className="@container relative flex-1 w-full h-full bg-transparent overflow-hidden select-text font-sans"
     >
       {/* Static bottom-fade mask wrapper (kept off the scrolling element so GPU tiled scroll compositing stays fast) */}
       <div
-        className="w-full h-[calc(100%-46px)] lg:h-[calc(100%-80px)] overflow-hidden"
+        className="w-full h-[calc(100%-46px)] @[620px]:h-[calc(100%-72px)] @[880px]:h-[calc(100%-80px)] overflow-hidden"
         style={{
           WebkitMaskImage:
             "linear-gradient(to bottom, black 0px, black calc(100% - 65px), rgba(0,0,0,0.8) calc(100% - 45px), rgba(0,0,0,0.35) calc(100% - 25px), rgba(0,0,0,0.08) calc(100% - 10px), transparent 100%)",
@@ -1126,19 +1126,19 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
         <div
           ref={scrollContainerRef}
           data-gamepad-scroll="game-details"
-          className="w-full h-full overflow-y-auto pb-6 lg:pb-10"
+          className="w-full h-full overflow-y-auto pb-6 @[880px]:pb-10"
         >
-        {/* Top Hero Header - Strictly 96/31 Aspect Ratio & 50% Opacity Mask Fading on Desktop; ~60% compact clean Hero on < lg */}
+        {/* Top Hero Header - Strictly 96/31 Aspect Ratio & 50% Opacity Mask Fading on Desktop; compact clean Hero on narrow panes (< 620px) */}
         <div
           data-theme-part="hero-banner"
           style={{ aspectRatio: "var(--theme-hero-aspect, 96 / 31)" }}
-          className="relative w-full select-none max-h-[92px] sm:max-h-[98px] lg:max-h-none min-h-[82px] lg:min-h-0 mb-1 lg:mb-[100px]"
+          className="relative w-full select-none max-h-[92px] @[480px]:max-h-[98px] @[620px]:max-h-none min-h-[82px] @[620px]:min-h-0 mb-1 @[620px]:mb-[74px] @[860px]:mb-[100px]"
         >
           {/* Background Hero Art with Pure Alpha Mask Fading & Key-Preserving Zero-Flash Morphing */}
           {heroLayers.length > 0 ? (
             <div
               data-theme-part="hero-backdrop"
-              className="absolute inset-0 translate-y-0 lg:translate-y-[10px] pointer-events-none overflow-hidden"
+              className="absolute inset-0 translate-y-0 @[620px]:translate-y-[10px] pointer-events-none overflow-hidden"
               style={{
                 WebkitMaskImage:
                   "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.35) 8%, black 18%, black 82%, rgba(0,0,0,0.35) 92%, transparent 100%)",
@@ -1209,14 +1209,14 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
             </div>
           ) : null}
 
-          {/* Prominent Title Logo: Generous unobstructed placement on Compact (< lg), exact FusionX geometry on Desktop (lg+) */}
+          {/* Prominent Title Logo: Generous unobstructed placement on Compact (< 620px), FusionX geometry on >= 620px */}
           {logoSrc ? (
             <>
-              {/* Compact (< lg): Unobstructed hero logo cleanly clearing the right-side cover poster */}
+              {/* Compact (< 620px): Unobstructed hero logo cleanly clearing the right-side cover poster */}
               <div
                 key={`logo_compact_${game.id}`}
                 data-theme-part="hero-title-logo"
-                className="lg:hidden absolute top-1.5 left-3 bottom-1.5 right-[70px] sm:right-[76px] z-20 pointer-events-none flex items-center animate-game-switch"
+                className="@[620px]:hidden absolute top-1.5 left-3 bottom-1.5 right-[70px] @[480px]:right-[76px] z-20 pointer-events-none flex items-center animate-game-switch"
               >
                 {isVideoSrc(logoSrc) ? (
                   <video
@@ -1259,11 +1259,11 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                 )}
               </div>
 
-              {/* Desktop (lg+): Original 50% width / 65% height logo anchored top-left */}
+              {/* Desktop (>= 620px): Original 50% width / 65% height logo anchored top-left */}
               <div
                 key={`logo_${game.id}`}
                 data-theme-part="hero-title-logo"
-                className="hidden lg:flex absolute top-[38px] left-8 z-20 pointer-events-auto items-start animate-game-switch"
+                className="hidden @[620px]:flex absolute top-[20px] @[760px]:top-[30px] @[880px]:top-[38px] left-4 @[760px]:left-6 @[880px]:left-8 z-20 pointer-events-auto items-start animate-game-switch"
                 style={{
                   width: "var(--theme-logo-max-w, 50%)",
                   maxWidth: "var(--theme-logo-max-w, 50%)",
@@ -1314,7 +1314,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
             </>
           ) : null}
 
-          {/* Compact (< lg): Anchored Cover Poster seated cleanly inside Hero right edge */}
+          {/* Compact (< 620px): Anchored Cover Poster seated cleanly inside Hero right edge */}
           <div
             role="button"
             data-gamepad-atomic="true"
@@ -1335,7 +1335,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
               }
             }}
             title="Left click to change artwork, right click for options"
-            className="lg:hidden group absolute right-3.5 top-1/2 -translate-y-1/2 z-20 h-[98px] sm:h-[108px] aspect-[2/3] rounded-lg overflow-hidden shadow-2xl shadow-black/80 transition-shadow cursor-pointer hover:ring-1 hover:ring-white/40 bg-black/50 border border-white/10 isolated-widget"
+            className="@[620px]:hidden group absolute right-3.5 top-1/2 -translate-y-1/2 z-20 h-[98px] @[480px]:h-[108px] aspect-[2/3] rounded-lg overflow-hidden shadow-2xl shadow-black/80 transition-shadow cursor-pointer hover:ring-1 hover:ring-white/40 bg-black/50 border border-white/10 isolated-widget"
           >
             <div className="card-shine-container">
               <div className="card-shine-beam" />
@@ -1384,16 +1384,16 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
             )}
           </div>
 
-          {/* Desktop (lg+) Foreground Header Content: Exact Original FusionX Shifted ~100px Down */}
+          {/* Desktop (>= 620px) Foreground Header Content: Responsive FusionX Shifted Down */}
           <div
             key={`header_${game.id}`}
             data-theme-part="hero-meta"
-            className="hidden lg:flex absolute inset-0 translate-y-[100px] px-8 pb-4 items-end justify-between gap-6 z-10 pointer-events-none animate-game-switch"
+            className="hidden @[620px]:flex absolute inset-0 translate-y-[74px] @[860px]:translate-y-[100px] px-4 @[760px]:px-6 @[880px]:px-8 pb-3 @[860px]:pb-4 items-end justify-between gap-3 @[760px]:gap-5 @[880px]:gap-6 z-10 pointer-events-none animate-game-switch"
           >
             {/* Left Column: Title + Ratings + Genres */}
-            <div className="flex-1 min-w-0 space-y-1.5 lg:space-y-2 pointer-events-auto">
+            <div className="flex-1 min-w-0 space-y-1.5 @[860px]:space-y-2 pointer-events-auto">
               {/* Game Title with Client Icon */}
-              <div className="flex items-center space-x-1.5 lg:space-x-2">
+              <div className="flex items-center space-x-1.5 @[860px]:space-x-2">
                 {iconSrc ? (
                   <img
                     src={iconSrc}
@@ -1409,13 +1409,13 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                 ) : (
                   <PlatformIcon platform={game.platforms?.[0] || game.source} className="w-3.5 h-3.5 text-slate-300 shrink-0" />
                 )}
-                <h1 className="text-xs sm:text-sm lg:text-base font-bold uppercase tracking-wider text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] truncate">
+                <h1 className="text-xs @[760px]:text-sm @[880px]:text-base font-bold uppercase tracking-wider text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] truncate">
                   {game.title}
                 </h1>
               </div>
 
               {/* Ratings, Year, Platform Row - Clean Playnite aesthetic */}
-              <div className="flex flex-wrap items-center gap-1.5 lg:gap-2 text-[11px] lg:text-xs text-slate-200 font-semibold drop-shadow">
+              <div className="flex flex-wrap items-center gap-1.5 @[860px]:gap-2 text-[11px] @[860px]:text-xs text-slate-200 font-semibold drop-shadow">
                 {/* User Score / Personal Rating */}
                 {game.user_rating ? (
                   <div
@@ -1473,8 +1473,8 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
 
                 {/* Not Installed Cloud Badge */}
                 {!activeGame.is_installed && (
-                  <span className="px-1.5 lg:px-2 py-0.5 rounded bg-black/60 border border-slate-700 text-slate-300 text-[9px] lg:text-[10px] font-bold inline-flex items-center space-x-1 shadow-sm whitespace-nowrap max-w-full">
-                    <Cloud className="w-2.5 h-2.5 lg:w-3 lg:h-3 text-slate-400 shrink-0" />
+                  <span className="px-1.5 @[860px]:px-2 py-0.5 rounded bg-black/60 border border-slate-700 text-slate-300 text-[9px] @[860px]:text-[10px] font-bold inline-flex items-center space-x-1 shadow-sm whitespace-nowrap max-w-full">
+                    <Cloud className="w-2.5 h-2.5 @[860px]:w-3 @[860px]:h-3 text-slate-400 shrink-0" />
                     <span className="truncate">NOT INSTALLED ({activeGame.source.toUpperCase()})</span>
                   </span>
                 )}
@@ -1504,19 +1504,19 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
             </div>
 
             {/* Right Column: Action Widgets (Horizontal) + Anchored Cover Poster */}
-            <div className="flex items-end space-x-2 lg:space-x-3 shrink-0 pointer-events-auto">
+            <div className="flex items-end space-x-2 @[880px]:space-x-3 shrink-0 pointer-events-auto">
               {/* Horizontal Widget Action Buttons (IN-GAME, PLATFORMS, VIDEO ON side-by-side with subtle line border & opacity) */}
-              <div data-theme-part="platform-cells" className="flex items-center space-x-1.5 lg:space-x-2 justify-end pb-0.5">
+              <div data-theme-part="platform-cells" className="flex flex-wrap items-center gap-1.5 @[880px]:gap-2 justify-end pb-0.5 max-w-[140px] @[760px]:max-w-[200px] @[900px]:max-w-none">
                 {/* Live In-Game Player Count Box */}
                 {playerCount !== null && (
                   <div
                     title="Live active concurrent players"
-                    className="w-11 h-10 lg:w-14 lg:h-12 bg-black/35 border border-white/15 hover:border-white/25 rounded-lg lg:rounded-xl flex flex-col items-center justify-center p-1 shadow-lg text-center transition-colors shrink-0"
+                    className="w-11 h-10 @[760px]:w-12 @[760px]:h-11 @[880px]:w-14 @[880px]:h-12 bg-black/35 border border-white/15 hover:border-white/25 rounded-lg @[880px]:rounded-xl flex flex-col items-center justify-center p-1 shadow-lg text-center transition-colors shrink-0"
                   >
-                    <div className="text-[10px] lg:text-[11px] font-bold text-white font-mono leading-none">
+                    <div className="text-[10px] @[880px]:text-[11px] font-bold text-white font-mono leading-none">
                       {playerCount > 9999 ? `${Math.round(playerCount / 1000)}k` : playerCount}
                     </div>
-                    <div className="text-[6.5px] lg:text-[7px] font-bold text-emerald-400 tracking-wider uppercase mt-0.5 lg:mt-1 whitespace-nowrap">
+                    <div className="text-[6.5px] @[880px]:text-[7px] font-bold text-emerald-400 tracking-wider uppercase mt-0.5 @[880px]:mt-1 whitespace-nowrap">
                       IN-GAME
                     </div>
                   </div>
@@ -1538,7 +1538,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                           ? `${plat.title} (Installed on PC) — Click to select`
                           : `${plat.title} (Cloud / Not Installed) — Click to select`
                       }
-                      className={`w-11 h-10 lg:w-14 lg:h-12 rounded-lg lg:rounded-xl flex flex-col items-center justify-center p-1 text-center transition-all cursor-pointer shrink-0 ${
+                      className={`w-11 h-10 @[760px]:w-12 @[760px]:h-11 @[880px]:w-14 @[880px]:h-12 rounded-lg @[880px]:rounded-xl flex flex-col items-center justify-center p-1 text-center transition-all cursor-pointer shrink-0 ${
                         isActive
                           ? "bg-white/20 border-2 border-white shadow-[0_0_15px_rgba(255,255,255,0.35)] text-white scale-105"
                           : plat.isInstalled
@@ -1548,7 +1548,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                     >
                       {plat.icon}
                       <div
-                        className={`text-[6.5px] lg:text-[7px] font-bold tracking-wider uppercase mt-0.5 lg:mt-1 truncate max-w-full px-0.5 ${
+                        className={`text-[6.5px] @[880px]:text-[7px] font-bold tracking-wider uppercase mt-0.5 @[880px]:mt-1 truncate max-w-full px-0.5 ${
                           isActive
                             ? "text-white font-black"
                             : plat.isInstalled
@@ -1563,7 +1563,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                 })}
               </div>
 
-              {/* Anchored Vertical Cover Poster - Compact below lg, original 200px on desktop lg+ */}
+              {/* Anchored Vertical Cover Poster - Scales cleanly across container widths */}
               <div
                 role="button"
                 data-gamepad-atomic="true"
@@ -1584,7 +1584,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                   }
                 }}
                 title="Left click to change artwork, right click for options"
-                className="group relative w-[56px] sm:w-[62px] lg:w-[200px] aspect-[2/3] rounded-md lg:rounded-xl overflow-hidden shadow-2xl transition-shadow cursor-pointer hover:ring-1 hover:ring-white/40 hover:shadow-black/80 bg-black/40 shrink-0 border-0 isolated-widget"
+                className="group relative w-[128px] @[740px]:w-[160px] @[880px]:w-[200px] aspect-[2/3] rounded-xl overflow-hidden shadow-2xl transition-shadow cursor-pointer hover:ring-1 hover:ring-white/40 hover:shadow-black/80 bg-black/40 shrink-0 border-0 isolated-widget"
               >
                 {/* FusionX Corner-to-Corner Shine Overlay */}
                 <div className="card-shine-container">
@@ -1653,10 +1653,10 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
           </div>
         </div>
 
-        {/* Compact (< lg) Scaled (~55-60%) Metadata + Platform Cells & Scrollable Stats Block below Hero */}
+        {/* Compact (< 620px) Scaled (~55-60%) Metadata + Platform Cells & Scrollable Stats Block below Hero */}
         <div
           key={`compact_meta_${game.id}`}
-          className="lg:hidden px-3 pt-0.5 pb-1 space-y-1.5 animate-game-switch"
+          className="@[620px]:hidden px-3 pt-0.5 pb-1 space-y-1.5 animate-game-switch"
         >
           {/* Balanced Left Metadata + Right Platform Cells Row */}
           <div className="flex flex-wrap sm:flex-nowrap items-end justify-between gap-x-2 gap-y-1.5">
@@ -1846,10 +1846,10 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
 
 
 
-        {/* Main Workspace: 2-Column Layout */}
-        <div className="px-3.5 lg:px-8 pt-2 pb-5 grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6">
+        {/* Main Workspace: Container-Responsive 2-Column Layout */}
+        <div className="px-3.5 @[620px]:px-4 @[760px]:px-6 @[880px]:px-8 pt-2 pb-5 grid grid-cols-1 @[680px]:grid-cols-12 gap-4 @[880px]:gap-6">
           {/* Left Column: Media Showcase + 3 Tabs (Overview, Achievements, News) (~65%) */}
-          <div className="lg:col-span-7 xl:col-span-8 space-y-5">
+          <div className="min-w-0 @[680px]:col-span-7 @[900px]:col-span-8 space-y-5">
             {/* Media Showcase: Video Trailer (NO still image fallback, hidden completely when no trailer) */}
             {activeTrailer && (
               <div className="space-y-2">
@@ -1952,12 +1952,12 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
             <div
               data-theme-part="details-tabs"
               data-gamepad-tabs="true"
-              className="border-b border-white/10 flex items-center space-x-4 lg:space-x-8 select-none pt-0.5 lg:pt-2 overflow-x-auto lg:overflow-visible"
+              className="border-b border-white/10 flex items-center space-x-4 @[760px]:space-x-6 @[880px]:space-x-8 select-none pt-0.5 @[620px]:pt-2 overflow-x-auto @[760px]:overflow-visible"
             >
               <button
                 onClick={() => setActiveTab("overview")}
                 data-gamepad-tab-active={activeTab === "overview" ? "true" : undefined}
-                className={`pb-1.5 lg:pb-3 text-[10px] lg:text-xs font-bold uppercase tracking-wider transition-all cursor-pointer relative ${
+                className={`pb-1.5 @[620px]:pb-2.5 @[880px]:pb-3 text-[10px] @[620px]:text-xs font-bold uppercase tracking-wider transition-all cursor-pointer relative whitespace-nowrap ${
                   activeTab === "overview"
                     ? "text-white"
                     : "text-slate-400 hover:text-slate-200"
@@ -1975,7 +1975,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
               <button
                 onClick={() => setActiveTab("achievements")}
                 data-gamepad-tab-active={activeTab === "achievements" ? "true" : undefined}
-                className={`pb-1.5 lg:pb-3 text-[10px] lg:text-xs font-bold uppercase tracking-wider transition-all cursor-pointer relative ${
+                className={`pb-1.5 @[620px]:pb-2.5 @[880px]:pb-3 text-[10px] @[620px]:text-xs font-bold uppercase tracking-wider transition-all cursor-pointer relative whitespace-nowrap ${
                   activeTab === "achievements"
                     ? "text-white"
                     : "text-slate-400 hover:text-slate-200"
@@ -1993,7 +1993,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
               <button
                 onClick={() => setActiveTab("news")}
                 data-gamepad-tab-active={activeTab === "news" ? "true" : undefined}
-                className={`pb-1.5 lg:pb-3 text-[10px] lg:text-xs font-bold uppercase tracking-wider transition-all cursor-pointer relative flex items-center space-x-1.5 lg:space-x-2 ${
+                className={`pb-1.5 @[620px]:pb-2.5 @[880px]:pb-3 text-[10px] @[620px]:text-xs font-bold uppercase tracking-wider transition-all cursor-pointer relative flex items-center space-x-1.5 @[880px]:space-x-2 whitespace-nowrap ${
                   activeTab === "news"
                     ? "text-white"
                     : "text-slate-400 hover:text-slate-200"
@@ -2225,7 +2225,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
           </div>
 
           {/* Right Column: HowLongToBeat + Details Table (~35%) */}
-          <div className="lg:col-span-5 xl:col-span-4 space-y-6">
+          <div className="min-w-0 @[680px]:col-span-5 @[900px]:col-span-4 space-y-6">
             {/* 1. HowLongToBeat Widget */}
             <HowLongToBeatWidget
               mainStoryHours={hltbData.main}
@@ -2575,54 +2575,54 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
       </div>
       </div>
 
-      {/* Floating Bottom Stats & Action Launch Bar - Slim 46px single-row on Compact (< lg), original FusionX scale on lg+ */}
-      <div data-theme-part="floating-action-bar" className="absolute bottom-0 inset-x-0 h-[46px] lg:h-20 px-3 lg:px-8 pb-1.5 lg:pb-4 flex items-center lg:items-end justify-between gap-2 lg:gap-4 select-none z-30 pointer-events-none bg-gradient-to-t from-black/80 via-black/45 to-transparent lg:bg-none">
-        {/* Left Side (Desktop lg+): Stats (Completion Status, Last Played, Time Played) */}
+      {/* Floating Bottom Stats & Action Launch Bar - Slim 46px single-row on Compact (< 620px), container-responsive FusionX scale on >= 620px */}
+      <div data-theme-part="floating-action-bar" className="absolute bottom-0 inset-x-0 h-[46px] @[620px]:h-[72px] @[880px]:h-20 px-3 @[620px]:px-4 @[760px]:px-6 @[880px]:px-8 pb-1.5 @[620px]:pb-3 @[880px]:pb-4 flex items-center @[620px]:items-end justify-between gap-2 @[760px]:gap-4 select-none z-30 pointer-events-none bg-gradient-to-t from-black/80 via-black/45 to-transparent @[620px]:bg-none">
+        {/* Left Side (Desktop >= 620px): Stats (Completion Status, Last Played, Time Played) */}
         <div
           key={`stats_${activeGame.id}`}
-          className="hidden lg:flex items-center space-x-10 text-slate-300 pointer-events-auto animate-game-switch min-w-0"
+          className="hidden @[620px]:flex items-center gap-3 @[740px]:gap-5 @[880px]:gap-7 @[980px]:gap-10 text-slate-300 pointer-events-auto animate-game-switch min-w-0 flex-1 overflow-hidden"
         >
           {/* Completion Status */}
-          <div className="flex items-center space-x-1.5 lg:space-x-3 shrink-0">
-            {effectiveStatus.iconName === "Crown" && <Crown className="w-4 h-4 lg:w-6 lg:h-6 text-amber-400 shrink-0" />}
-            {effectiveStatus.iconName === "ShieldCheck" && <ShieldCheck className="w-4 h-4 lg:w-6 lg:h-6 text-emerald-400 shrink-0" />}
-            {effectiveStatus.iconName === "Target" && <Target className="w-4 h-4 lg:w-6 lg:h-6 text-purple-400 shrink-0" />}
-            {effectiveStatus.iconName === "Flame" && <Flame className="w-4 h-4 lg:w-6 lg:h-6 text-cyan-400 shrink-0" />}
-            {effectiveStatus.iconName === "Clock" && <Clock className="w-4 h-4 lg:w-6 lg:h-6 text-orange-400 shrink-0" />}
-            {effectiveStatus.iconName === "CircleDot" && <CircleDot className="w-4 h-4 lg:w-6 lg:h-6 text-slate-400 shrink-0" />}
-            <div>
-              <div className="text-[9px] lg:text-xs text-slate-400 uppercase font-bold tracking-wider flex items-center space-x-1 lg:space-x-1.5 whitespace-nowrap">
-                <span className="lg:hidden">Status</span>
-                <span className="hidden lg:inline">Completion Status</span>
+          <div className="flex items-center space-x-1.5 @[860px]:space-x-2.5 @[960px]:space-x-3 min-w-0">
+            {effectiveStatus.iconName === "Crown" && <Crown className="w-4 h-4 @[860px]:w-5 @[860px]:h-5 @[960px]:w-6 @[960px]:h-6 text-amber-400 shrink-0" />}
+            {effectiveStatus.iconName === "ShieldCheck" && <ShieldCheck className="w-4 h-4 @[860px]:w-5 @[860px]:h-5 @[960px]:w-6 @[960px]:h-6 text-emerald-400 shrink-0" />}
+            {effectiveStatus.iconName === "Target" && <Target className="w-4 h-4 @[860px]:w-5 @[860px]:h-5 @[960px]:w-6 @[960px]:h-6 text-purple-400 shrink-0" />}
+            {effectiveStatus.iconName === "Flame" && <Flame className="w-4 h-4 @[860px]:w-5 @[860px]:h-5 @[960px]:w-6 @[960px]:h-6 text-cyan-400 shrink-0" />}
+            {effectiveStatus.iconName === "Clock" && <Clock className="w-4 h-4 @[860px]:w-5 @[860px]:h-5 @[960px]:w-6 @[960px]:h-6 text-orange-400 shrink-0" />}
+            {effectiveStatus.iconName === "CircleDot" && <CircleDot className="w-4 h-4 @[860px]:w-5 @[860px]:h-5 @[960px]:w-6 @[960px]:h-6 text-slate-400 shrink-0" />}
+            <div className="min-w-0">
+              <div className="text-[9px] @[760px]:text-[10px] @[900px]:text-xs text-slate-400 uppercase font-bold tracking-wider flex items-center space-x-1 @[880px]:space-x-1.5 whitespace-nowrap">
+                <span className="@[860px]:hidden">Status</span>
+                <span className="hidden @[860px]:inline">Completion Status</span>
                 {effectiveStatus.isAuto && (
-                  <span className="text-[8px] lg:text-[9px] px-1 lg:px-1.5 py-0.5 rounded-full bg-white/10 text-zinc-300 font-mono font-medium tracking-normal border border-white/10">
+                  <span className="text-[8px] @[880px]:text-[9px] px-1 @[880px]:px-1.5 py-0.5 rounded-full bg-white/10 text-zinc-300 font-mono font-medium tracking-normal border border-white/10">
                     Auto
                   </span>
                 )}
               </div>
-              <div className="font-extrabold text-slate-100 text-xs lg:text-base whitespace-nowrap">
+              <div className="font-extrabold text-slate-100 text-[11px] @[760px]:text-xs @[900px]:text-sm @[980px]:text-base whitespace-nowrap truncate">
                 {effectiveStatus.status}
               </div>
             </div>
           </div>
 
           {/* Last Played */}
-          <div className="flex items-center space-x-1.5 lg:space-x-3 shrink-0">
-            <Calendar className="w-4 h-4 lg:w-6 lg:h-6 text-slate-400 shrink-0" />
-            <div>
-              <div className="text-[9px] lg:text-xs text-slate-400 uppercase font-bold tracking-wider whitespace-nowrap">Last Played</div>
-              <div className="font-extrabold text-slate-100 font-mono text-xs lg:text-base whitespace-nowrap">
+          <div className="flex items-center space-x-1.5 @[860px]:space-x-2.5 @[960px]:space-x-3 min-w-0">
+            <Calendar className="w-4 h-4 @[860px]:w-5 @[860px]:h-5 @[960px]:w-6 @[960px]:h-6 text-slate-400 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[9px] @[760px]:text-[10px] @[900px]:text-xs text-slate-400 uppercase font-bold tracking-wider whitespace-nowrap">Last Played</div>
+              <div className="font-extrabold text-slate-100 font-mono text-[11px] @[760px]:text-xs @[900px]:text-sm @[980px]:text-base whitespace-nowrap truncate">
                 {formatLastPlayed(activeGame.last_played, lastPlayedDateFormat)}
               </div>
             </div>
           </div>
 
           {/* Time Played */}
-          <div className="flex items-center space-x-1.5 lg:space-x-3 shrink-0">
-            <Clock className="w-4 h-4 lg:w-6 lg:h-6 text-slate-400 shrink-0" />
-            <div>
-              <div className="text-[9px] lg:text-xs text-slate-400 uppercase font-bold tracking-wider whitespace-nowrap">Time Played</div>
-              <div className="font-extrabold text-slate-100 font-mono text-xs lg:text-base whitespace-nowrap">
+          <div className="flex items-center space-x-1.5 @[860px]:space-x-2.5 @[960px]:space-x-3 min-w-0">
+            <Clock className="w-4 h-4 @[860px]:w-5 @[860px]:h-5 @[960px]:w-6 @[960px]:h-6 text-slate-400 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[9px] @[760px]:text-[10px] @[900px]:text-xs text-slate-400 uppercase font-bold tracking-wider whitespace-nowrap">Time Played</div>
+              <div className="font-extrabold text-slate-100 font-mono text-[11px] @[760px]:text-xs @[900px]:text-sm @[980px]:text-base whitespace-nowrap truncate">
                 {formatPlaytime(activeGame.playtime_seconds)}
               </div>
             </div>
@@ -2630,19 +2630,19 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
         </div>
 
         {/* Right Side: Action buttons + Large Play / Install Button */}
-        <div className="flex items-center space-x-1.5 lg:space-x-3 pointer-events-auto shrink-0 ml-auto">
+        <div className="flex items-center space-x-1.5 @[760px]:space-x-2 @[880px]:space-x-3 pointer-events-auto shrink-0 ml-auto">
           {/* 1. Star (Favorite) Button */}
           <button
             onClick={() => onToggleFavorite(game.id)}
             title={game.is_favorite ? "Remove from Favorites" : "Add to Favorites"}
-            className={`w-8 h-8 lg:w-12 lg:h-12 rounded-full border transition-colors flex items-center justify-center cursor-pointer shadow-lg group ${
+            className={`w-8 h-8 @[620px]:w-9 @[620px]:h-9 @[760px]:w-10 @[760px]:h-10 @[900px]:w-12 @[900px]:h-12 rounded-full border transition-colors flex items-center justify-center cursor-pointer shadow-lg group ${
               game.is_favorite
                 ? "bg-amber-400/15 text-amber-400 border-amber-400/30 hover:bg-amber-400/25 hover:border-amber-400/50"
                 : "bg-white/[0.07] text-slate-300 border-white/10 hover:text-white hover:bg-white/15"
             }`}
           >
             <Star
-              className={`w-3.5 h-3.5 lg:w-4.5 lg:h-4.5 transition-transform group-hover:scale-110 ${
+              className={`w-3.5 h-3.5 @[760px]:w-4 @[760px]:h-4 @[900px]:w-4.5 @[900px]:h-4.5 transition-transform group-hover:scale-110 ${
                 game.is_favorite ? "fill-amber-400 text-amber-400" : "text-slate-300 group-hover:text-amber-300"
               }`}
             />
@@ -2661,13 +2661,13 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                 }
               }}
               title="More Actions"
-              className={`w-8 h-8 lg:w-12 lg:h-12 rounded-full border transition-colors flex items-center justify-center cursor-pointer shadow-lg ${
+              className={`w-8 h-8 @[620px]:w-9 @[620px]:h-9 @[760px]:w-10 @[760px]:h-10 @[900px]:w-12 @[900px]:h-12 rounded-full border transition-colors flex items-center justify-center cursor-pointer shadow-lg ${
                 isActionMenuOpen
                   ? "bg-white/20 text-white border-white/40"
                   : "bg-white/[0.07] text-slate-300 border-white/10 hover:text-white hover:bg-white/15"
               }`}
             >
-              <MoreHorizontal className="w-3.5 h-3.5 lg:w-4.5 lg:h-4.5" />
+              <MoreHorizontal className="w-3.5 h-3.5 @[760px]:w-4 @[760px]:h-4 @[900px]:w-4.5 @[900px]:h-4.5" />
             </button>
 
             {/* Context Dropdown Popover */}
@@ -2806,9 +2806,9 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
           <button
             onClick={() => onOpenEdit(activeGame)}
             title="Game Properties"
-            className="w-8 h-8 lg:w-12 lg:h-12 rounded-full bg-white/[0.07] hover:bg-white/15 text-slate-300 hover:text-white border border-white/10 flex items-center justify-center transition-colors cursor-pointer shadow-lg"
+            className="w-8 h-8 @[620px]:w-9 @[620px]:h-9 @[760px]:w-10 @[760px]:h-10 @[900px]:w-12 @[900px]:h-12 rounded-full bg-white/[0.07] hover:bg-white/15 text-slate-300 hover:text-white border border-white/10 flex items-center justify-center transition-colors cursor-pointer shadow-lg"
           >
-            <Settings className="w-3.5 h-3.5 lg:w-4.5 lg:h-4.5" />
+            <Settings className="w-3.5 h-3.5 @[760px]:w-4 @[760px]:h-4 @[900px]:w-4.5 @[900px]:h-4.5" />
           </button>
 
           {/* 4. Big Play / Dual Launch Split 80/20 Button */}
@@ -2817,7 +2817,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
               data-gamepad-primary-action="true"
               onClick={() => setIsExitModalOpen(true)}
               title="Game is running. Click to exit."
-              className="px-4 lg:px-0 w-auto lg:w-[200px] h-9 lg:h-12 rounded-full flex items-center justify-center space-x-2 text-xs lg:text-sm font-bold tracking-wider uppercase transition-all shadow-lg cursor-pointer bg-emerald-500/15 hover:bg-rose-500/20 text-emerald-300 hover:text-rose-200 border border-emerald-500/30 hover:border-rose-500/40 group/run"
+              className="px-4 @[620px]:px-0 w-auto @[620px]:w-[126px] @[760px]:w-[156px] @[900px]:w-[200px] h-9 @[620px]:h-10 @[900px]:h-12 rounded-full flex items-center justify-center space-x-2 text-xs @[900px]:text-sm font-bold tracking-wider uppercase transition-all shadow-lg cursor-pointer bg-emerald-500/15 hover:bg-rose-500/20 text-emerald-300 hover:text-rose-200 border border-emerald-500/30 hover:border-rose-500/40 group/run"
             >
               <div className="w-2.5 h-2.5 rounded-full bg-emerald-400 group-hover/run:bg-rose-400 animate-pulse shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
               <span className="group-hover/run:hidden">Running</span>
@@ -2839,9 +2839,9 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                 }
               }}
               disabled={isLaunching}
-              className="px-4 lg:px-0 w-auto lg:w-[200px] h-9 lg:h-12 rounded-full flex items-center justify-center space-x-2 lg:space-x-2.5 text-xs lg:text-sm font-black tracking-wider uppercase transition-all shadow-xl cursor-pointer bg-white text-slate-950 play-btn-glow"
+              className="px-4 @[620px]:px-0 w-auto @[620px]:w-[126px] @[760px]:w-[156px] @[900px]:w-[200px] h-9 @[620px]:h-10 @[900px]:h-12 rounded-full flex items-center justify-center space-x-2 @[900px]:space-x-2.5 text-xs @[900px]:text-sm font-black tracking-wider uppercase transition-all shadow-xl cursor-pointer bg-white text-slate-950 play-btn-glow"
             >
-              <Download className="w-3.5 h-3.5 lg:w-4.5 lg:h-4.5" />
+              <Download className="w-3.5 h-3.5 @[760px]:w-4 @[760px]:h-4 @[900px]:w-4.5 @[900px]:h-4.5" />
               <span>Install</span>
               {isControllerActive && (
                 <ControllerGlyph
@@ -2871,7 +2871,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                   data-gamepad-primary-action="true"
                   onClick={() => onLaunch(activeGame)}
                   disabled={isLaunching}
-                  className={`px-4 lg:px-0 w-auto lg:w-[200px] h-9 lg:h-12 rounded-full flex items-center justify-center space-x-2 lg:space-x-2.5 text-xs lg:text-sm font-black tracking-wider uppercase transition-all shadow-xl cursor-pointer ${
+                  className={`px-4 @[620px]:px-0 w-auto @[620px]:w-[126px] @[760px]:w-[156px] @[900px]:w-[200px] h-9 @[620px]:h-10 @[900px]:h-12 rounded-full flex items-center justify-center space-x-2 @[900px]:space-x-2.5 text-xs @[900px]:text-sm font-black tracking-wider uppercase transition-all shadow-xl cursor-pointer ${
                     isLaunching
                       ? "bg-white text-slate-950 cursor-wait launching-pulse"
                       : "bg-white text-slate-950 play-btn-glow"
@@ -2879,13 +2879,13 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                 >
                   {isLaunching ? (
                     <>
-                      <Loader2 className="w-3.5 h-3.5 lg:w-4 lg:h-4 animate-spin text-slate-950" />
+                      <Loader2 className="w-3.5 h-3.5 @[900px]:w-4 @[900px]:h-4 animate-spin text-slate-950" />
                       <span>LAUNCHING...</span>
                     </>
                   ) : activeGame.needs_update ? (
                     <div className="flex flex-col items-center justify-center leading-none">
-                      <div className="flex items-center space-x-1.5 lg:space-x-2">
-                        <Play className="w-3.5 h-3.5 lg:w-4 lg:h-4 fill-slate-950 text-slate-950" />
+                      <div className="flex items-center space-x-1.5 @[900px]:space-x-2">
+                        <Play className="w-3.5 h-3.5 @[900px]:w-4 @[900px]:h-4 fill-slate-950 text-slate-950" />
                         <span>Play</span>
                         {isControllerActive && (
                           <ControllerGlyph
@@ -2904,7 +2904,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                     </div>
                   ) : (
                     <>
-                      <Play className="w-3.5 h-3.5 lg:w-4.5 lg:h-4.5 fill-slate-950 text-slate-950" />
+                      <Play className="w-3.5 h-3.5 @[760px]:w-4 @[760px]:h-4 @[900px]:w-4.5 @[900px]:h-4.5 fill-slate-950 text-slate-950" />
                       <span>Play</span>
                       {isControllerActive && (
                         <ControllerGlyph
@@ -2925,7 +2925,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
             return (
               /* 80/20 Split Play Button for Games with Multiple Play Actions */
               <div className="relative" ref={playActionsDropdownRef} data-plugin-rev={pluginRevision}>
-                <div className="w-[132px] lg:w-[220px] h-9 lg:h-12 rounded-full flex overflow-hidden shadow-xl play-btn-glow bg-white text-slate-950 font-black">
+                <div className="w-[132px] @[620px]:w-[144px] @[760px]:w-[172px] @[900px]:w-[220px] h-9 @[620px]:h-10 @[900px]:h-12 rounded-full flex overflow-hidden shadow-xl play-btn-glow bg-white text-slate-950 font-black">
                   {/* 80% Play Primary Action */}
                   <button
                     data-gamepad-primary-action="true"

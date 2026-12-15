@@ -39,7 +39,7 @@ import { Gamepad2, Loader2, Sparkles } from "lucide-react";
 import { BackgroundTaskPill } from "./components/BackgroundTaskPill";
 import { resolveImageSrc, resolveStaticImageSrc } from "./utils/image";
 import { parseLastPlayedMs } from "./utils/date";
-import { applyTheme, removeCustomTheme } from "./utils/themeEngine";
+import { applyTheme, applyDesktopUiScale, removeCustomTheme } from "./utils/themeEngine";
 import { ThemeInfo, ThemeMode } from "./types/themes";
 import { UpdateCheckResult } from "./types/update";
 import { pluginRuntime } from "./utils/pluginRuntime";
@@ -300,6 +300,62 @@ export function App() {
   useEffect(() => {
     applyActiveThemeForMode("desktop");
   }, [applyActiveThemeForMode]);
+
+  // Apply desktop Interface Scale (Auto or manual zoom) & keep zoom reset to 1.0 in Console Mode
+  useEffect(() => {
+    const syncScale = () => {
+      applyDesktopUiScale(appConfigRef.current.ui_scale ?? "Auto", isConsoleModeRef.current);
+    };
+    syncScale();
+
+    let rafId: number | null = null;
+    const onResize = () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        syncScale();
+      });
+    };
+    window.addEventListener("resize", onResize, { passive: true });
+    return () => {
+      window.removeEventListener("resize", onResize);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [appConfig.ui_scale, isConsoleMode]);
+
+  // Sync theme-bound Layout & Sizing settings (Game Details Panel Width, Interface Scale)
+  // whenever the active desktop theme is applied or customized via Themes Manager
+  useEffect(() => {
+    const onThemeChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{
+        mode?: ThemeMode;
+        detailsPanelWidth?: number;
+        uiScale?: string;
+      }>).detail;
+      if (!detail || detail.mode === "console") return;
+
+      if (typeof detail.detailsPanelWidth === "number" && Number.isFinite(detail.detailsPanelWidth)) {
+        const clampedDetails = Math.max(35, Math.min(68, Math.round(detail.detailsPanelWidth)));
+        const nextGridWidth = 100 - clampedDetails;
+        setGridWidthPercent(nextGridWidth);
+        try {
+          localStorage.setItem("openplay_grid_width", String(nextGridWidth));
+        } catch {}
+      }
+
+      if (typeof detail.uiScale === "string" && detail.uiScale.trim()) {
+        const nextScale = detail.uiScale.trim();
+        setAppConfig((prev) =>
+          prev.ui_scale === nextScale ? prev : { ...prev, ui_scale: nextScale }
+        );
+        appConfigRef.current = { ...appConfigRef.current, ui_scale: nextScale };
+        applyDesktopUiScale(nextScale, isConsoleModeRef.current);
+      }
+    };
+
+    window.addEventListener("openplay-theme-changed", onThemeChanged);
+    return () => window.removeEventListener("openplay-theme-changed", onThemeChanged);
+  }, []);
 
   const [showEmergencyResetToast, setShowEmergencyResetToast] = useState(false);
 
@@ -3066,6 +3122,12 @@ export function App() {
             console.warn("Failed to persist config:", e)
           );
           if (updated.view_mode) setViewMode(updated.view_mode as ViewMode);
+          if (typeof updated.grid_width_percent === "number" && Number.isFinite(updated.grid_width_percent)) {
+            handleGridWidthPercentChange(updated.grid_width_percent);
+          }
+          if (updated.ui_scale !== undefined) {
+            applyDesktopUiScale(updated.ui_scale, isConsoleModeRef.current);
+          }
           if (isConsoleModeRef.current && prevDisplayId !== nextDisplayId) {
             const win = getCurrentWindow();
             if (nextDisplayId === "auto") {
@@ -3135,6 +3197,12 @@ export function App() {
             console.warn("Failed to persist config:", e)
           );
           if (updated.view_mode) setViewMode(updated.view_mode as ViewMode);
+          if (typeof updated.grid_width_percent === "number" && Number.isFinite(updated.grid_width_percent)) {
+            handleGridWidthPercentChange(updated.grid_width_percent);
+          }
+          if (updated.ui_scale !== undefined) {
+            applyDesktopUiScale(updated.ui_scale, isConsoleModeRef.current);
+          }
           if (isConsoleModeRef.current && prevDisplayId !== nextDisplayId) {
             const win = getCurrentWindow();
             if (nextDisplayId === "auto") {

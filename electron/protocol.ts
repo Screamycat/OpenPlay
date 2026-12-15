@@ -42,14 +42,29 @@ export function registerMediaProtocol(): void {
       }
 
       if (rawPath) {
-        if (process.platform === "win32" && /^\/[a-zA-Z]:/.test(rawPath)) {
-          rawPath = rawPath.slice(1);
+        if (process.platform === "win32") {
+          rawPath = rawPath.replace(/^\/?\/\/\?\//, "/").replace(/^\/?\\\\\?\\/, "/");
+          if (/^\/[a-zA-Z]:/.test(rawPath)) {
+            rawPath = rawPath.slice(1);
+          }
         }
         const safePath = path.normalize(rawPath);
         if (fs.existsSync(safePath)) {
-          return net.fetch(pathToFileURL(safePath).toString(), {
+          const response = await net.fetch(pathToFileURL(safePath).toString(), {
             headers: request.headers,
           });
+          // Guard against Windows MIME registry quirks where .svg resolves as text/plain or text/xml,
+          // causing Chromium <img> tags to reject bundled theme icons and preview SVGs.
+          if (safePath.toLowerCase().endsWith(".svg")) {
+            const headers = new Headers(response.headers);
+            headers.set("Content-Type", "image/svg+xml; charset=utf-8");
+            return new Response(response.body, {
+              status: response.status,
+              statusText: response.statusText,
+              headers,
+            });
+          }
+          return response;
         }
       }
       return new Response("Not found", { status: 404 });

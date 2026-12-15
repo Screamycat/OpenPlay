@@ -137,9 +137,12 @@ declare global {
   interface Window {
     openplayAPI?: {
       platform?: "desktop" | "android";
+      osPlatform?: string;
       invoke: (command: string, args?: any) => Promise<any>;
       listen: (event: string, callback: (eventData: { payload: any }) => void) => () => void;
       convertFileSrc: (filePath: string) => string;
+      setZoomFactor?: (factor: number) => void;
+      getZoomFactor?: () => number;
       minimize: () => Promise<void>;
       restore?: () => Promise<void>;
       maximize: () => Promise<boolean>;
@@ -160,6 +163,37 @@ declare global {
 
 export function isAndroidPlatform(): boolean {
   return typeof window !== "undefined" && window.openplayAPI?.platform === "android";
+}
+
+export function getOsPlatform(): string {
+  if (typeof window !== "undefined" && window.openplayAPI?.osPlatform) {
+    return window.openplayAPI.osPlatform;
+  }
+  if (typeof navigator !== "undefined") {
+    const plat = (navigator as any).userAgentData?.platform || navigator.platform || "";
+    const ua = navigator.userAgent || "";
+    if (/win/i.test(plat) || /windows/i.test(ua)) return "win32";
+    if (/mac/i.test(plat) || /macintosh/i.test(ua)) return "darwin";
+    if (/android/i.test(ua)) return "android";
+  }
+  return "linux";
+}
+
+export function setUiZoomFactor(factor: number): void {
+  if (typeof window === "undefined" || isAndroidPlatform()) return;
+  const clamped = Math.max(0.5, Math.min(2.0, Number.isFinite(factor) ? factor : 1.0));
+  if (window.openplayAPI?.setZoomFactor) {
+    window.openplayAPI.setZoomFactor(clamped);
+  }
+}
+
+export function getUiZoomFactor(): number {
+  if (typeof window === "undefined" || isAndroidPlatform()) return 1.0;
+  if (window.openplayAPI?.getZoomFactor) {
+    const factor = window.openplayAPI.getZoomFactor();
+    return Number.isFinite(factor) && factor > 0 ? factor : 1.0;
+  }
+  return 1.0;
 }
 
 export function getAndroidBridge(): AndroidBridgeAPI | null {
@@ -261,9 +295,11 @@ export function convertFileSrc(filePath: string): string {
     return window.openplayAPI.convertFileSrc(filePath);
   }
 
-  const normalized = filePath.replace(/\\/g, "/");
+  const withoutVerbatim = filePath.replace(/^\\\\\?\\/, "");
+  const normalized = withoutVerbatim.replace(/\\/g, "/");
   const leading = normalized.startsWith("/") ? normalized : "/" + normalized;
-  return `openplay://file${encodeURI(leading)}`;
+  const encoded = encodeURI(leading).replace(/#/g, "%23").replace(/\?/g, "%3F");
+  return `openplay://file${encoded}`;
 }
 
 /**

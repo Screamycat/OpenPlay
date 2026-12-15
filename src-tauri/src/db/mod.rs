@@ -1535,6 +1535,9 @@ impl Database {
         if cfg.trailer_volume.is_none() {
             cfg.trailer_volume = Some(50);
         }
+        if cfg.ui_scale.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            cfg.ui_scale = Some("Auto".to_string());
+        }
         if cfg.merge_duplicates.is_none() {
             cfg.merge_duplicates = Some(true);
         }

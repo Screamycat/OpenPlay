@@ -53,6 +53,12 @@ export const ThemesManagerModal: React.FC<ThemesManagerModalProps> = ({
   // Carousel & Lightbox state
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+
+  const markImageFailed = (src?: string) => {
+    if (!src) return;
+    setFailedImages((prev) => (prev[src] ? prev : { ...prev, [src]: true }));
+  };
 
   // In-App Config Editor state
   const [editingTheme, setEditingTheme] = useState<ThemeInfo | null>(null);
@@ -96,6 +102,7 @@ export const ThemesManagerModal: React.FC<ThemesManagerModalProps> = ({
         modeThemes.find((t) => t.manifest.id === targetActiveId) || modeThemes[0] || list[0] || null;
       setSelectedTheme(current);
       setActiveSlideIndex(0);
+      setFailedImages({});
     } catch (err: any) {
       console.error("Failed to load themes:", err);
       setErrorMessage(typeof err === "string" ? err : "Failed to load themes.");
@@ -464,11 +471,12 @@ export const ThemesManagerModal: React.FC<ThemesManagerModalProps> = ({
                     <div className="flex items-center space-x-3 min-w-0">
                       {/* Theme Icon */}
                       <div className="w-10 h-10 rounded-xl bg-black/40 border border-white/10 overflow-hidden flex items-center justify-center shrink-0">
-                        {iconSrc ? (
+                        {iconSrc && !failedImages[iconSrc] ? (
                           <img
                             src={iconSrc}
                             alt={theme.manifest.name}
                             className="w-full h-full object-cover"
+                            onError={() => markImageFailed(iconSrc)}
                           />
                         ) : (
                           <Palette className="w-5 h-5 text-zinc-500" />
@@ -520,15 +528,19 @@ export const ThemesManagerModal: React.FC<ThemesManagerModalProps> = ({
                 <div className="flex items-start space-x-4">
                   {/* Big Theme Icon */}
                   <div className="w-14 h-14 rounded-2xl bg-black/50 border border-white/15 overflow-hidden flex items-center justify-center shrink-0 shadow-lg">
-                    {selectedTheme.resolved_icon ? (
-                      <img
-                        src={resolveImageSrc(selectedTheme.resolved_icon)}
-                        alt={selectedTheme.manifest.name}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <Palette className="w-7 h-7 theme-accent-text" />
-                    )}
+                    {(() => {
+                      const heroIconSrc = resolveImageSrc(selectedTheme.resolved_icon);
+                      return heroIconSrc && !failedImages[heroIconSrc] ? (
+                        <img
+                          src={heroIconSrc}
+                          alt={selectedTheme.manifest.name}
+                          className="w-full h-full object-cover"
+                          onError={() => markImageFailed(heroIconSrc)}
+                        />
+                      ) : (
+                        <Palette className="w-7 h-7 theme-accent-text" />
+                      );
+                    })()}
                   </div>
 
                   <div>
@@ -644,31 +656,43 @@ export const ThemesManagerModal: React.FC<ThemesManagerModalProps> = ({
                 </div>
 
                 {/* Main Large Slide Display */}
-                {currentSlide ? (
-                  <div className="relative group rounded-2xl overflow-hidden border border-white/10 bg-black/60 aspect-video flex items-center justify-center shadow-xl">
-                    <img
-                      src={resolveImageSrc(currentSlide)}
-                      alt={`Preview ${activeSlideIndex + 1}`}
-                      className="w-full h-full object-contain"
-                      onError={(e) => {
-                        console.warn("Theme preview failed to load:", currentSlide, e);
-                      }}
-                    />
+                {(() => {
+                  const currentSlideSrc = currentSlide ? resolveImageSrc(currentSlide) : undefined;
+                  if (currentSlideSrc && !failedImages[currentSlideSrc]) {
+                    return (
+                      <div className="relative group rounded-2xl overflow-hidden border border-white/10 bg-black/60 aspect-video flex items-center justify-center shadow-xl">
+                        <img
+                          src={currentSlideSrc}
+                          alt={`Preview ${activeSlideIndex + 1}`}
+                          className="w-full h-full object-contain"
+                          onError={() => {
+                            console.warn("Theme preview failed to load:", currentSlide);
+                            markImageFailed(currentSlideSrc);
+                          }}
+                        />
 
-                    {/* Expand / Lightbox overlay button */}
-                    <button
-                      onClick={() => setLightboxImage(resolveImageSrc(currentSlide) || null)}
-                      className="absolute bottom-4 right-4 px-3 py-1.5 rounded-xl bg-black/75 hover:bg-black/90 backdrop-blur-md text-white border border-white/20 text-xs font-medium flex items-center space-x-1.5 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer shadow-lg"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>View Full Resolution</span>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-12 text-center text-zinc-500 text-xs">
-                    No preview screenshots available for this theme.
-                  </div>
-                )}
+                        {/* Expand / Lightbox overlay button */}
+                        <button
+                          onClick={() => setLightboxImage(currentSlideSrc)}
+                          className="absolute bottom-4 right-4 px-3 py-1.5 rounded-xl bg-black/75 hover:bg-black/90 backdrop-blur-md text-white border border-white/20 text-xs font-medium flex items-center space-x-1.5 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer shadow-lg"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>View Full Resolution</span>
+                        </button>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-12 text-center text-zinc-500 text-xs flex flex-col items-center justify-center space-y-2">
+                      <Palette className="w-6 h-6 text-zinc-600" />
+                      <span>
+                        {currentSlide
+                          ? "Preview image could not be loaded."
+                          : "No preview screenshots available for this theme."}
+                      </span>
+                    </div>
+                  );
+                })()}
 
                 {/* Thumbnail Strip */}
                 {previewScreenshots.length > 1 && (
@@ -681,17 +705,22 @@ export const ThemesManagerModal: React.FC<ThemesManagerModalProps> = ({
                           key={idx}
                           type="button"
                           onClick={() => setActiveSlideIndex(idx)}
-                          className={`relative rounded-xl overflow-hidden aspect-video border transition-all cursor-pointer ${
+                          className={`relative rounded-xl overflow-hidden aspect-video border transition-all cursor-pointer bg-black/40 flex items-center justify-center ${
                             isThumbActive
                               ? "ring-2 ring-[var(--app-accent-color)] border-transparent scale-102 shadow-md"
                               : "border-white/10 opacity-60 hover:opacity-100 hover:border-white/30"
                           }`}
                         >
-                          <img
-                            src={resolved}
-                            alt={`Thumb ${idx + 1}`}
-                            className="w-full h-full object-cover"
-                          />
+                          {resolved && !failedImages[resolved] ? (
+                            <img
+                              src={resolved}
+                              alt={`Thumb ${idx + 1}`}
+                              className="w-full h-full object-cover"
+                              onError={() => markImageFailed(resolved)}
+                            />
+                          ) : (
+                            <Palette className="w-4 h-4 text-zinc-600" />
+                          )}
                         </button>
                       );
                     })}

@@ -1,7 +1,54 @@
 import { ThemeInfo, ThemeMode } from "../types/themes";
+import { getUiZoomFactor, isAndroidPlatform, setUiZoomFactor } from "./ipc";
 
 const STYLE_TAG_ID = "openplay-active-theme";
 const CONFIG_STYLE_TAG_ID = "openplay-theme-config-vars";
+
+/**
+ * Resolves a theme `ui_scale` setting ("Auto" | "80%" | "90%" | "100%" | "110%" | "125%")
+ * into an Electron zoom factor using the zoom-invariant OS DIP window width (`dipWidth`).
+ * Using DIP width avoids resize feedback loops when `webFrame.setZoomFactor` alters `window.innerWidth`.
+ */
+export function resolveUiZoomFactor(uiScale: string | undefined, dipWidth: number): number {
+  const normalized = (uiScale || "Auto").trim().toLowerCase();
+  if (normalized && normalized !== "auto") {
+    const parsed = parseFloat(normalized.replace("%", ""));
+    if (Number.isFinite(parsed) && parsed >= 50 && parsed <= 200) {
+      return Math.round((parsed / 100) * 1000) / 1000;
+    }
+  }
+
+  // Auto mode: keep 1080p+ wide displays at native 100%, gently scale down smaller desktop monitors
+  // (e.g. 1440x900 -> ~0.86, 1366x768 -> ~0.82, <= 1360 -> 0.80) so Split View stays balanced.
+  if (!Number.isFinite(dipWidth) || dipWidth >= 1680) {
+    return 1.0;
+  }
+  if (dipWidth < 1360) {
+    return 0.8;
+  }
+  const linear = dipWidth / 1680;
+  return Math.round(Math.max(0.82, Math.min(1.0, linear)) * 100) / 100;
+}
+
+/**
+ * Applies the active Desktop UI scale factor via Electron's `webFrame.setZoomFactor`.
+ * Automatically suspends scaling to 1.0 in Console Mode and is a no-op on Android.
+ */
+export function applyDesktopUiScale(uiScale: string | undefined, isConsoleMode: boolean): void {
+  if (typeof window === "undefined" || isAndroidPlatform()) return;
+  if (isConsoleMode) {
+    if (Math.abs(getUiZoomFactor() - 1.0) > 0.005) {
+      setUiZoomFactor(1.0);
+    }
+    return;
+  }
+  const currentZoom = getUiZoomFactor();
+  const dipWidth = window.innerWidth * currentZoom;
+  const targetZoom = resolveUiZoomFactor(uiScale, dipWidth);
+  if (Math.abs(targetZoom - currentZoom) > 0.005) {
+    setUiZoomFactor(targetZoom);
+  }
+}
 
 /**
  * Injects custom CSS rules and CSS variables for the active theme
@@ -34,6 +81,8 @@ export function applyTheme(theme: ThemeInfo, forcedMode?: ThemeMode): void {
     }
 
     const cssVars: string[] = [];
+    let resolvedDetailsPanelWidth: number | undefined;
+    let resolvedUiScale: string | undefined;
 
     // Colors
     if (theme.manifest.colors) {
@@ -145,6 +194,17 @@ export function applyTheme(theme: ThemeInfo, forcedMode?: ThemeMode): void {
           cssVars.push(`  --theme-logo-max-w: ${val}%;`);
         } else if (setting.id === "logo_max_height" && typeof val === "number") {
           cssVars.push(`  --theme-logo-max-h: ${val}%;`);
+        } else if (setting.id === "details_panel_width" && typeof val === "number") {
+          const clampedWidth = Math.max(35, Math.min(68, Math.round(val)));
+          if (theme.config_values?.details_panel_width !== undefined || theme.manifest.id !== "default") {
+            resolvedDetailsPanelWidth = clampedWidth;
+          }
+          cssVars.push(`  --theme-details-panel-width: ${clampedWidth}%;`);
+        } else if (setting.id === "ui_scale" && typeof val === "string") {
+          if (theme.config_values?.ui_scale !== undefined || theme.manifest.id !== "default") {
+            resolvedUiScale = val;
+          }
+          cssVars.push(`  --theme-ui-scale: "${val}";`);
         } else if (setting.id === "glass_intensity") {
           const str = String(val);
           if (str.includes("12px")) {
@@ -169,7 +229,13 @@ export function applyTheme(theme: ThemeInfo, forcedMode?: ThemeMode): void {
 
     window.dispatchEvent(
       new CustomEvent("openplay-theme-changed", {
-        detail: { themeId: theme.manifest.id, mode, theme },
+        detail: {
+          themeId: theme.manifest.id,
+          mode,
+          theme,
+          detailsPanelWidth: resolvedDetailsPanelWidth,
+          uiScale: resolvedUiScale,
+        },
       })
     );
   } catch (err) {

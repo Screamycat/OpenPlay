@@ -20,6 +20,7 @@ export interface AppConfig {
   view_mode?: "split" | "grid" | "list";
   card_width?: number;
   grid_width_percent?: number;
+  ui_scale?: string;
   last_selected_game_id?: string | null;
 
   // Filters & Sorting
@@ -122,6 +123,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   view_mode: "split",
   card_width: 108,
   grid_width_percent: 52,
+  ui_scale: "Auto",
   status_filter: "all",
   sort_by: "playtime",
   sort_direction: "desc",

@@ -64,6 +64,37 @@ pub fn get_themes_dir() -> PathBuf {
     crate::paths::app_data_dir().join("themes")
 }
 
+/// Ensures a theme directory or asset path is absolute and stripped of Windows `\\?\`
+/// verbatim prefixes so Chromium/Electron `openplay://file/...` URLs always resolve reliably.
+pub(crate) fn normalize_theme_asset_path(path: &Path) -> String {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+
+    let raw = abs.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{}", unc)
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        stripped.to_string()
+    } else {
+        raw.into_owned()
+    }
+}
+
+fn absolutize_dir(dir: PathBuf) -> PathBuf {
+    if dir.is_absolute() {
+        dir
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(dir)
+    } else {
+        dir
+    }
+}
+
 fn write_file_if_changed(path: &Path, content: &str) -> Result<(), String> {
     if let Ok(existing) = fs::read_to_string(path) {
         if existing == content {
@@ -115,17 +146,24 @@ fn ensure_embedded_builtin_theme(folder_name: &str) -> Option<PathBuf> {
     }
 }
 
-pub fn resolve_bundled_theme_dir(resource_dir: Option<&Path>, folder_name: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_bundled_theme_dir_with_exe(
+    resource_dir: Option<&Path>,
+    exe_path: Option<&Path>,
+    folder_name: &str,
+) -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(res) = resource_dir {
         candidates.push(res.join("resources").join("themes").join(folder_name));
         candidates.push(res.join("themes").join(folder_name));
     }
-    if let Ok(exe) = std::env::current_exe() {
+    if let Some(exe) = exe_path {
         if let Some(parent) = exe.parent() {
             candidates.push(parent.join("resources").join("themes").join(folder_name));
             candidates.push(parent.join("themes").join(folder_name));
             if let Some(grandparent) = parent.parent() {
+                // Packaged Electron builds unpack `openplay-core` into `resources/bin/`
+                // and bundled themes into `resources/themes/` (grandparent = `resources/`).
+                candidates.push(grandparent.join("themes").join(folder_name));
                 candidates.push(grandparent.join("resources").join("themes").join(folder_name));
             }
         }
@@ -145,7 +183,13 @@ pub fn resolve_bundled_theme_dir(resource_dir: Option<&Path>, folder_name: &str)
     candidates
         .into_iter()
         .find(|dir| dir.is_dir() && dir.join("theme.json").is_file())
+        .map(absolutize_dir)
         .or_else(|| ensure_embedded_builtin_theme(folder_name))
+}
+
+pub fn resolve_bundled_theme_dir(resource_dir: Option<&Path>, folder_name: &str) -> Option<PathBuf> {
+    let exe_path = std::env::current_exe().ok();
+    resolve_bundled_theme_dir_with_exe(resource_dir, exe_path.as_deref(), folder_name)
 }
 
 pub fn resolve_bundled_default_theme_dir(resource_dir: Option<&Path>) -> Option<PathBuf> {
@@ -305,7 +349,7 @@ fn parse_theme_at_path(
 
     // Resolve path for icon (supporting .svg, .png, .jpg, .jpeg, .webp, .gif)
     let resolved_icon = if path.join(&manifest.icon).exists() {
-        Some(path.join(&manifest.icon).to_string_lossy().to_string())
+        Some(normalize_theme_asset_path(&path.join(&manifest.icon)))
     } else {
         let stem = Path::new(&manifest.icon)
             .file_stem()
@@ -314,7 +358,7 @@ fn parse_theme_at_path(
         ["svg", "png", "jpg", "jpeg", "webp", "gif"].iter().find_map(|ext| {
             let cand = path.join(format!("{}.{}", stem, ext));
             if cand.exists() {
-                Some(cand.to_string_lossy().to_string())
+                Some(normalize_theme_asset_path(&cand))
             } else {
                 None
             }
@@ -326,7 +370,7 @@ fn parse_theme_at_path(
     for s in &manifest.screenshots {
         let s_path = path.join(s);
         if s_path.exists() {
-            resolved_screenshots.push(s_path.to_string_lossy().to_string());
+            resolved_screenshots.push(normalize_theme_asset_path(&s_path));
         } else {
             // Fallback check: look for alternate extension on disk (.gif, .png, .jpg, .jpeg, .webp, .svg)
             let stem = Path::new(s).file_stem().and_then(|st| st.to_str()).unwrap_or("");
@@ -334,7 +378,7 @@ fn parse_theme_at_path(
                 for ext in &["gif", "png", "jpg", "jpeg", "webp", "svg"] {
                     let candidate = path.join(format!("{}.{}", stem, ext));
                     if candidate.exists() {
-                        resolved_screenshots.push(candidate.to_string_lossy().to_string());
+                        resolved_screenshots.push(normalize_theme_asset_path(&candidate));
                         break;
                     }
                 }
@@ -353,7 +397,7 @@ fn parse_theme_at_path(
                         if ["gif", "png", "jpg", "jpeg", "webp", "svg"].contains(&ext_lower.as_str()) {
                             let fname = fpath.file_name().and_then(|n| n.to_str()).unwrap_or("");
                             if fname.starts_with("screenshot_") || fname.starts_with("preview_") {
-                                let path_str = fpath.to_string_lossy().to_string();
+                                let path_str = normalize_theme_asset_path(&fpath);
                                 if !resolved_screenshots.contains(&path_str) {
                                     resolved_screenshots.push(path_str);
                                 }
@@ -895,7 +939,7 @@ pub fn import_theme_zip(db: &Database, zip_path_str: &str) -> Result<ThemeInfo, 
         get_active_theme_id(db) == theme_id
     };
     let resolved_icon = if final_dest.join(&manifest.icon).exists() {
-        Some(final_dest.join(&manifest.icon).to_string_lossy().to_string())
+        Some(normalize_theme_asset_path(&final_dest.join(&manifest.icon)))
     } else {
         None
     };
@@ -905,7 +949,7 @@ pub fn import_theme_zip(db: &Database, zip_path_str: &str) -> Result<ThemeInfo, 
         .filter_map(|s| {
             let p = final_dest.join(s);
             if p.exists() {
-                Some(p.to_string_lossy().to_string())
+                Some(normalize_theme_asset_path(&p))
             } else {
                 None
             }
@@ -1066,6 +1110,54 @@ mod tests {
 
         // Built-in protection
         assert!(delete_theme(&db, "console-default").is_err());
+
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn test_resolve_bundled_theme_dir_electron_extra_resources_and_absolute_paths() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "openplay_theme_electron_layout_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let exe_dir = temp_root.join("resources").join("bin");
+        let themes_dir = temp_root.join("resources").join("themes").join("default");
+        fs::create_dir_all(&exe_dir).unwrap();
+        fs::create_dir_all(&themes_dir).unwrap();
+
+        let real_bundled_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("themes")
+            .join("default");
+        for asset in [
+            "theme.json",
+            "theme.css",
+            "icon.svg",
+            "screenshot_1.svg",
+            "screenshot_2.svg",
+            "screenshot_3.svg",
+        ] {
+            fs::copy(real_bundled_dir.join(asset), themes_dir.join(asset)).unwrap();
+        }
+
+        let fake_exe = exe_dir.join("openplay-core.exe");
+        let resolved = resolve_bundled_theme_dir_with_exe(None, Some(&fake_exe), "default")
+            .expect("Expected Electron extraResources themes/default to resolve");
+
+        assert_eq!(resolved, themes_dir);
+        assert!(resolved.is_absolute(), "Resolved theme directory must be absolute");
+
+        let db = Database::new_at_path(&temp_root.join("test.db")).unwrap();
+        let parsed = parse_theme_at_path(&resolved, true, "default", "console-default", &db)
+            .expect("Expected theme to parse");
+        let icon = parsed.resolved_icon.expect("Expected resolved icon");
+        assert!(Path::new(&icon).is_absolute(), "Resolved icon path must be absolute: {}", icon);
+        assert!(!icon.starts_with(r"\\?\"), "Resolved icon path must not carry verbatim prefix");
+        assert!(parsed.resolved_screenshots.len() >= 3);
+        for shot in &parsed.resolved_screenshots {
+            assert!(Path::new(shot).is_absolute(), "Resolved screenshot path must be absolute: {}", shot);
+            assert!(!shot.starts_with(r"\\?\"), "Resolved screenshot path must not carry verbatim prefix");
+        }
 
         let _ = fs::remove_dir_all(&temp_root);
     }

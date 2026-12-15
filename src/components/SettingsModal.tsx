@@ -102,6 +102,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     (initialTab as SettingsTab) || "general"
   );
   const [activeTheme, setActiveTheme] = useState<ThemeInfo | null>(null);
+  const [themeIconFailed, setThemeIconFailed] = useState(false);
   const [appearanceCategory, setAppearanceCategory] = useState<string>("All");
   const [formConfig, setFormConfig] = useState<AppConfig>({
     ...DEFAULT_APP_CONFIG,
@@ -201,6 +202,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             themes.find((t) => t.manifest.id === "default") ||
             themes[0];
           setActiveTheme(active || null);
+          setThemeIconFailed(false);
         })
         .catch((err) => console.warn("Failed to load active theme in settings:", err));
     };
@@ -373,15 +375,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const updateAppearanceSetting = (key: string, value: any) => {
     // 1. Map specialized values for AppConfig if needed
-    let appConfigVal = value;
+    let appConfigPatch: Partial<AppConfig>;
     if (key === "view_mode") {
-      if (value === "Split View") appConfigVal = "split";
-      else if (value === "Full Grid") appConfigVal = "grid";
-      else if (value === "Table List") appConfigVal = "list";
+      let mapped: AppConfig["view_mode"] = "split";
+      if (value === "Full Grid") mapped = "grid";
+      else if (value === "Table List") mapped = "list";
+      appConfigPatch = { view_mode: mapped };
+    } else if (key === "details_panel_width") {
+      const clampedDetails = Math.max(35, Math.min(68, Math.round(Number(value) || 48)));
+      appConfigPatch = { grid_width_percent: 100 - clampedDetails };
+    } else if (key === "ui_scale") {
+      appConfigPatch = { ui_scale: String(value || "Auto") };
+    } else {
+      appConfigPatch = { [key]: value } as Partial<AppConfig>;
     }
 
     // 2. Update formConfig & appConfig
-    const updated = { ...formConfig, [key]: appConfigVal };
+    const updated = { ...formConfig, ...appConfigPatch };
     setFormConfig(updated);
     onSaveConfig(updated);
     setIsSavedNotice(true);
@@ -738,15 +748,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 flex items-center justify-between gap-4">
                     <div className="flex items-center space-x-3.5 min-w-0">
                       <div className="w-12 h-12 rounded-xl bg-black/40 border border-white/10 overflow-hidden flex items-center justify-center shrink-0 shadow-sm">
-                        {activeTheme.resolved_icon ? (
-                          <img
-                            src={resolveImageSrc(activeTheme.resolved_icon)}
-                            alt={activeTheme.manifest.name}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <Palette className="w-6 h-6 theme-accent-text" />
-                        )}
+                        {(() => {
+                          const iconSrc = resolveImageSrc(activeTheme.resolved_icon);
+                          return iconSrc && !themeIconFailed ? (
+                            <img
+                              src={iconSrc}
+                              alt={activeTheme.manifest.name}
+                              className="w-full h-full object-cover"
+                              onError={() => setThemeIconFailed(true)}
+                            />
+                          ) : (
+                            <Palette className="w-6 h-6 theme-accent-text" />
+                          );
+                        })()}
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center space-x-2">
@@ -816,6 +830,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         const currentVal =
                           activeTheme?.config_values?.[setting.id] !== undefined
                             ? activeTheme.config_values[setting.id]
+                            : setting.id === "details_panel_width" &&
+                              typeof formConfig.grid_width_percent === "number"
+                            ? Math.max(35, Math.min(68, Math.round(100 - formConfig.grid_width_percent)))
+                            : setting.id === "ui_scale" && formConfig.ui_scale
+                            ? formConfig.ui_scale
                             : setting.default;
 
                         return (

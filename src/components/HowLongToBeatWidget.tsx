@@ -32,13 +32,16 @@ export const HowLongToBeatWidget: React.FC<HowLongToBeatWidgetProps> = ({
   const completePct = Math.max(15, 100 - mainPct - extraPct);
 
   return (
-    <div className="isolated-widget bg-black/25 border border-white/10 rounded-xl p-4 shadow-xl space-y-3 select-none">
-      <div className="flex items-center justify-between">
-        <h3 className="text-xs font-bold text-white uppercase tracking-wider flex items-center space-x-2">
+    <div
+      data-theme-part="hltb-widget"
+      className="@container isolated-widget bg-black/25 border border-white/10 rounded-xl p-3.5 @[260px]:p-4 shadow-xl space-y-3 select-none"
+    >
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <h3 className="text-xs font-bold text-white uppercase tracking-wider flex items-center space-x-2 truncate">
           <span>HOW LONG TO BEAT</span>
         </h3>
         {isLoading && (
-          <span className="text-[10px] theme-accent-text animate-pulse flex items-center space-x-1">
+          <span className="text-[10px] theme-accent-text animate-pulse flex items-center space-x-1 shrink-0">
             <Clock className="w-3 h-3 animate-spin" />
             <span>Fetching...</span>
           </span>
@@ -64,25 +67,31 @@ export const HowLongToBeatWidget: React.FC<HowLongToBeatWidgetProps> = ({
         />
       </div>
 
-      {/* 3 Duration Metric Cards - Translucent with subtle border */}
-      <div className="grid grid-cols-3 gap-2.5 pt-0.5 text-center">
-        <div className="bg-black/30 border border-white/15 rounded-xl py-2.5 px-1.5 transition-colors hover:border-white/25">
-          <div className="text-[10px] text-slate-400 font-medium">Main story</div>
-          <div className="text-xs font-bold text-white font-mono mt-0.5">
+      {/* 3 Duration Metric Cards - Stacks into clean horizontal rows below 245px, 3-col cards above */}
+      <div className="grid grid-cols-1 @[245px]:grid-cols-3 gap-1.5 @[245px]:gap-2 pt-0.5 text-left @[245px]:text-center">
+        <div className="bg-black/30 border border-white/15 rounded-xl py-2 px-3 @[245px]:py-2.5 @[245px]:px-1.5 transition-colors hover:border-white/25 min-w-0 flex items-center justify-between gap-2 @[245px]:block">
+          <div className="text-[10px] text-slate-400 font-medium truncate" title="Main story">
+            Main story
+          </div>
+          <div className="text-xs font-bold text-white font-mono @[245px]:mt-0.5 whitespace-nowrap shrink-0">
             {formatHours(mainStoryHours)}
           </div>
         </div>
 
-        <div className="bg-black/30 border border-white/15 rounded-xl py-2.5 px-1.5 transition-colors hover:border-white/25">
-          <div className="text-[10px] text-slate-400 font-medium">Main + extra</div>
-          <div className="text-xs font-bold text-white font-mono mt-0.5">
+        <div className="bg-black/30 border border-white/15 rounded-xl py-2 px-3 @[245px]:py-2.5 @[245px]:px-1.5 transition-colors hover:border-white/25 min-w-0 flex items-center justify-between gap-2 @[245px]:block">
+          <div className="text-[10px] text-slate-400 font-medium truncate" title="Main + extra">
+            Main + extra
+          </div>
+          <div className="text-xs font-bold text-white font-mono @[245px]:mt-0.5 whitespace-nowrap shrink-0">
             {formatHours(mainExtraHours)}
           </div>
         </div>
 
-        <div className="bg-black/30 border border-white/15 rounded-xl py-2.5 px-1.5 transition-colors hover:border-white/25">
-          <div className="text-[10px] text-slate-400 font-medium">Completionist</div>
-          <div className="text-xs font-bold text-white font-mono mt-0.5">
+        <div className="bg-black/30 border border-white/15 rounded-xl py-2 px-3 @[245px]:py-2.5 @[245px]:px-1.5 transition-colors hover:border-white/25 min-w-0 flex items-center justify-between gap-2 @[245px]:block">
+          <div className="text-[10px] text-slate-400 font-medium truncate" title="Completionist">
+            Completionist
+          </div>
+          <div className="text-xs font-bold text-white font-mono @[245px]:mt-0.5 whitespace-nowrap shrink-0">
             {formatHours(completionistHours)}
           </div>
         </div>

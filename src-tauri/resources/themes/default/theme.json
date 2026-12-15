@@ -68,6 +68,26 @@
       "description": "Preferred default workspace layout on launch."
     },
     {
+      "id": "ui_scale",
+      "label": "Interface Scale",
+      "type": "select",
+      "options": ["Auto", "80%", "90%", "100%", "110%", "125%"],
+      "default": "Auto",
+      "category": "Layout & Sizing",
+      "description": "Automatically scales interface density on smaller desktop monitors, or lock a custom zoom level."
+    },
+    {
+      "id": "details_panel_width",
+      "label": "Game Details Panel Width (%)",
+      "type": "number",
+      "min": 35,
+      "max": 68,
+      "step": 1,
+      "default": 48,
+      "category": "Layout & Sizing",
+      "description": "Width of the game details pane in Split View (higher values widen details and narrow the poster grid)."
+    },
+    {
       "id": "hero_aspect_ratio",
       "label": "Hero Banner Aspect Ratio",
       "type": "select",

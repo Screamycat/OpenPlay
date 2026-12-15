@@ -1,4 +1,13 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { getOsPlatform } from "./ipc";
+
+function isWindowsHost(): boolean {
+  return getOsPlatform() === "win32";
+}
+
+function stripWindowsVerbatimPrefix(filePath: string): string {
+  return filePath.replace(/^\\\\\?\\UNC\\/, "\\\\").replace(/^\\\\\?\\/, "");
+}
 
 const KNOWN_SGDB_APNG_GRID_HASHES = new Set([
   "5164b46830eb9b286b4e6dd514d84d8c",
@@ -110,16 +119,17 @@ export function resolveImageSrc(pathOrUrl?: string): string | undefined {
         : "";
     return encodeURI(`${prefix}${cleanRel}`);
   }
-  // Ignore unresolvable custom:// or Windows drive paths on Linux/POSIX
+  // Ignore unresolvable custom:// URLs, and ignore Windows drive paths only when running on POSIX/Android
   if (pathOrUrl.startsWith("custom://")) {
     return undefined;
   }
-  if (/^[a-zA-Z]:[\\/]/.test(pathOrUrl)) {
+  const cleanedLocalPath = stripWindowsVerbatimPrefix(pathOrUrl);
+  if (/^[a-zA-Z]:[\\/]/.test(cleanedLocalPath) && !isWindowsHost()) {
     return undefined;
   }
   try {
-    // Normalize Windows backslashes to forward slashes to avoid Edge Webview2 %5C URL encoding issues
-    const normalized = pathOrUrl.replace(/\\/g, "/");
+    // Normalize Windows backslashes to forward slashes to avoid %5C URL encoding issues
+    const normalized = cleanedLocalPath.replace(/\\/g, "/");
     return convertFileSrc(normalized);
   } catch (err) {
     console.warn("Could not convert local file src:", pathOrUrl, err);
@@ -146,11 +156,15 @@ export function resolveStaticImageSrc(pathOrUrl?: string): string | undefined {
   ) {
     return trimmed;
   }
-  if (trimmed.startsWith("custom://") || /^[a-zA-Z]:[\\/]/.test(trimmed)) {
+  if (trimmed.startsWith("custom://")) {
+    return undefined;
+  }
+  const cleanedLocalPath = stripWindowsVerbatimPrefix(trimmed);
+  if (/^[a-zA-Z]:[\\/]/.test(cleanedLocalPath) && !isWindowsHost()) {
     return undefined;
   }
   try {
-    const normalized = trimmed.replace(/\\/g, "/");
+    const normalized = cleanedLocalPath.replace(/\\/g, "/");
     return convertFileSrc(normalized);
   } catch {
     return trimmed;

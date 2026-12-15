@@ -1,6 +1,7 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webFrame } from "electron";
 
 contextBridge.exposeInMainWorld("openplayAPI", {
+  osPlatform: process.platform,
   invoke: (command: string, args?: any) => {
     return ipcRenderer.invoke("openplay:invoke", command, args);
   },
@@ -27,9 +28,18 @@ contextBridge.exposeInMainWorld("openplayAPI", {
     ) {
       return filePath;
     }
-    const normalized = filePath.replace(/\\/g, "/");
+    const withoutVerbatim = filePath.replace(/^\\\\\?\\/, "");
+    const normalized = withoutVerbatim.replace(/\\/g, "/");
     const leadingSlash = normalized.startsWith("/") ? normalized : "/" + normalized;
-    return `openplay://file${encodeURI(leadingSlash)}`;
+    const encoded = encodeURI(leadingSlash).replace(/#/g, "%23").replace(/\?/g, "%3F");
+    return `openplay://file${encoded}`;
+  },
+  setZoomFactor: (factor: number): void => {
+    const clamped = Math.max(0.5, Math.min(2.0, Number.isFinite(factor) ? factor : 1.0));
+    webFrame.setZoomFactor(clamped);
+  },
+  getZoomFactor: (): number => {
+    return webFrame.getZoomFactor();
   },
   minimize: () => ipcRenderer.invoke("openplay:window:minimize"),
   restore: () => ipcRenderer.invoke("openplay:window:restore"),
