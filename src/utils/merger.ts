@@ -248,15 +248,16 @@ export function mergeDuplicateGames(
     const isAnyFavorite = group.some((g) => g.is_favorite);
     primary.is_favorite = isAnyFavorite;
 
-    // Merge unique platform labels so category/platform filtering still discovers the game
-    const combinedPlatforms = Array.from(
-      new Set([
-        ...(primary.platforms || []),
-        ...siblings.flatMap((s) => s.platforms || []),
-      ])
-    );
-
-    primary.platforms = combinedPlatforms;
+    // Keep primary's own platforms so sibling platforms (e.g., Android/Switch) never overwrite the Local PC copy's platform badge.
+    // Only fall back to siblings' platforms when primary has none.
+    if (!primary.platforms || primary.platforms.length === 0) {
+      const fallbackPlatforms = Array.from(
+        new Set(siblings.flatMap((s) => s.platforms || []))
+      );
+      if (fallbackPlatforms.length > 0) {
+        primary.platforms = fallbackPlatforms;
+      }
+    }
     primary.sibling_games = siblings;
 
     mergedResults.push(primary);
@@ -333,7 +334,7 @@ export function resolveMergedSiblingView(parentMerged: Game, selectedCopy: Game)
     hltb_extra: selectedCopy.hltb_extra ?? parentMerged.hltb_extra,
     hltb_completionist: selectedCopy.hltb_completionist ?? parentMerged.hltb_completionist,
     notes: selectedCopy.notes?.trim() ? selectedCopy.notes : parentMerged.notes,
-    platforms: parentMerged.platforms?.length ? parentMerged.platforms : selectedCopy.platforms,
+    platforms: selectedCopy.platforms?.length ? selectedCopy.platforms : parentMerged.platforms,
     is_favorite: selectedCopy.is_favorite || parentMerged.is_favorite,
     sibling_games: otherSiblings,
   };

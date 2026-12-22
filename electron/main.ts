@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, protocol, dialog, shell, nativeImage } from "electron";
+import { app, BrowserWindow, ipcMain, protocol, dialog, shell, nativeImage, session } from "electron";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -472,6 +472,37 @@ ipcMain.handle("openplay:invoke", async (_event, command: string, args: any) => 
 // App lifecycle
 app.whenReady().then(async () => {
   registerMediaProtocol();
+
+  // Ensure YouTube embedded trailer iframes always receive a valid HTTP(S) Referer
+  // (Electron file:// / openplay:// / localhost origins trigger YouTube Error 153).
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    {
+      urls: [
+        "https://*.youtube.com/*",
+        "https://*.youtube-nocookie.com/*",
+        "https://*.googlevideo.com/*",
+      ],
+    },
+    (details, callback) => {
+      const existingKey = Object.keys(details.requestHeaders).find(
+        (k) => k.toLowerCase() === "referer"
+      );
+      const currentRef = existingKey ? String(details.requestHeaders[existingKey] || "") : "";
+      const isMissingOrLocal =
+        !currentRef ||
+        currentRef.startsWith("file://") ||
+        currentRef.startsWith("openplay://") ||
+        currentRef.startsWith("http://localhost") ||
+        currentRef.startsWith("http://127.0.0.1");
+      if (isMissingOrLocal) {
+        if (existingKey && existingKey !== "Referer") {
+          delete details.requestHeaders[existingKey];
+        }
+        details.requestHeaders["Referer"] = "https://openplay.app/";
+      }
+      callback({ requestHeaders: details.requestHeaders });
+    }
+  );
 
   try {
     await startDaemon();

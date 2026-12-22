@@ -81,6 +81,9 @@ export function App() {
   const handleSelectGameCard = useCallback(
     (game: Game) => {
       handleSelectGame(game.id);
+      if (window.innerWidth < 640) {
+        setIsPortraitDetailOpen(true);
+      }
     },
     [handleSelectGame]
   );
@@ -99,6 +102,7 @@ export function App() {
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== "undefined" ? window.innerWidth : 1920
   );
+  const [isPortraitDetailOpen, setIsPortraitDetailOpen] = useState(false);
   useEffect(() => {
     if (isAndroidPlatform()) {
       document.documentElement.dataset.platform = "android";
@@ -109,6 +113,12 @@ export function App() {
   }, []);
   const isPortraitCompact = viewportWidth < 640;
   const isCompactLandscape = viewportWidth >= 640 && viewportWidth < 1100;
+
+  useEffect(() => {
+    if (!isPortraitCompact) {
+      setIsPortraitDetailOpen(false);
+    }
+  }, [isPortraitCompact]);
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [sortBy, setSortBy] = useState<SortOption>("playtime");
@@ -434,11 +444,17 @@ export function App() {
   const [isThemesOpen, setIsThemesOpen] = useState(false);
   const [isPluginsOpen, setIsPluginsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<string>("general");
+  const [settingsFocusLogsTrigger, setSettingsFocusLogsTrigger] = useState(0);
   const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
 
   const handleOpenSettings = (tab = "general") => {
     setSettingsInitialTab(tab);
     setIsSettingsOpen(true);
+  };
+
+  const handleOpenActivityLogs = () => {
+    setSettingsFocusLogsTrigger((n) => n + 1);
+    handleOpenSettings("about");
   };
 
   // Context Menu state
@@ -462,6 +478,49 @@ export function App() {
   // Achievement Hunter Hub state
   const [isHunterHubOpen, setIsHunterHubOpen] = useState(false);
   const [hunterProfile, setHunterProfile] = useState<HunterProfile | null>(null);
+
+  // Android back gesture / Escape returns from full-screen Portrait Game Details back to the grid
+  useEffect(() => {
+    if (!isPortraitCompact || !isPortraitDetailOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (
+        isDrawerOpen ||
+        isLibraryManagerOpen ||
+        isAddModalOpen ||
+        editingGame ||
+        isSettingsOpen ||
+        isThemesOpen ||
+        isPluginsOpen ||
+        isHunterHubOpen ||
+        steamGridDBGame ||
+        trailerGame ||
+        saveManagerGame ||
+        newerSavePrompt
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setIsPortraitDetailOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    isPortraitCompact,
+    isPortraitDetailOpen,
+    isDrawerOpen,
+    isLibraryManagerOpen,
+    isAddModalOpen,
+    editingGame,
+    isSettingsOpen,
+    isThemesOpen,
+    isPluginsOpen,
+    isHunterHubOpen,
+    steamGridDBGame,
+    trailerGame,
+    saveManagerGame,
+    newerSavePrompt,
+  ]);
 
   const achievementSummaryMap = useMemo(() => {
     const map: Record<string, { total_achievements: number; unlocked_achievements: number; is_perfect: boolean }> = {};
@@ -2818,6 +2877,77 @@ export function App() {
                 </div>
               )}
             </div>
+          ) : isPortraitCompact && isPortraitDetailOpen && selectedGame ? (
+            /* Vertical Phone Mode: Full-screen Game Details drill-down with Back button & Android back gesture */
+            <div
+              key={`portrait-detail-${selectedGame.id}`}
+              data-theme-part="workspace-portrait-detail"
+              className="flex-1 min-w-0 min-h-0 flex flex-col w-full h-full bg-transparent overflow-hidden animate-view-fade"
+            >
+              <GameDetails
+                game={selectedGame}
+                onBack={() => setIsPortraitDetailOpen(false)}
+                onLaunch={handleLaunchGame}
+                onInstall={handleInstallGame}
+                onStop={handleStopGame}
+                onToggleFavorite={handleToggleFavorite}
+                onOpenEdit={(g) => handleOpenEditGame(g)}
+                onRemoveGame={handleRemoveGame}
+                onFetchMetadata={handleFetchMetadata}
+                onRefreshGame={handleRefreshGameLive}
+                isRefreshing={refreshingGameIds.includes(selectedGame.id)}
+                isLaunching={isLaunchingId === selectedGame.id}
+                isRunning={runningGameIds.includes(selectedGame.id)}
+                isFetchingMeta={isFetchingMetaId === selectedGame.id}
+                onSaveNotes={handleSaveNotes}
+                onUpdateGame={handleSaveGame}
+                onOpenContextMenu={handleOpenContextMenu}
+                onOpenSteamGridDB={(g) => setSteamGridDBGame(g)}
+                onOpenTrailers={(g) => setTrailerGame(g)}
+                onOpenSaveManager={(g) => setSaveManagerGame(g)}
+                saveRefreshNonce={saveRefreshNonce}
+                selectedGenres={selectedGenres}
+                onToggleGenre={handleToggleGenre}
+                selectedDevelopers={selectedDevelopers}
+                onToggleDeveloper={handleToggleDeveloper}
+                selectedSources={selectedSources}
+                onToggleSource={handleToggleSource}
+                statusFilter={statusFilter}
+                trailerAutoplay={appConfig.trailer_autoplay ?? true}
+                trailerMuted={appConfig.trailer_muted ?? true}
+                trailerVolume={appConfig.trailer_volume ?? 50}
+                lastPlayedDateFormat={appConfig.last_played_date_format ?? "date_and_time"}
+              />
+            </div>
+          ) : isPortraitCompact ? (
+            /* Vertical Phone Mode: Full-screen 3-column Cover Grid */
+            <div
+              key="portrait-grid"
+              data-theme-part="workspace-grid"
+              className="flex-1 flex flex-col w-full h-full bg-transparent animate-view-fade relative"
+            >
+              <GameGrid
+                games={filteredGames}
+                selectedGameId={selectedGame?.id}
+                onSelectGame={handleSelectGameCard}
+                onLaunchGame={handleLaunchGame}
+                cardWidth={cardWidth}
+                columns={compactGridCols}
+                isLaunchingId={isLaunchingId}
+                runningGameIds={runningGameIds}
+                onContextMenu={handleOpenContextMenu}
+                groupBy={groupBy}
+                achievementSummaryMap={achievementSummaryMap}
+                statusFilter={statusFilter}
+              />
+              <PosterZoomSlider
+                cardWidth={7 - compactGridCols}
+                minWidth={1}
+                maxWidth={6}
+                step={1}
+                onChange={handleCompactZoomChange}
+              />
+            </div>
           ) : viewMode === "split" ? (
             /* Split View: Responsive across Portrait (<640px stacked), Compact Landscape (640-1099px scaled), and Wide Desktop (>=1100px) */
             <div
@@ -3066,6 +3196,8 @@ export function App() {
           setIsThemesOpen(true);
         }}
         onOpenPlugins={() => setIsPluginsOpen(true)}
+        onOpenAchievementHub={() => setIsHunterHubOpen(true)}
+        hunterLevel={hunterProfile?.level}
         onOpenSettings={handleOpenSettings}
         gameCount={filteredGames.length}
         onRefreshAll={handleRefreshAll}
@@ -3180,6 +3312,7 @@ export function App() {
           setIsThemesOpen(true);
         }}
         initialTab={settingsInitialTab}
+        focusLogsTrigger={settingsFocusLogsTrigger}
         initialUpdateResult={availableUpdate}
         onScanLibrary={handleScanLibrary}
         onReloadGames={handleReloadGames}
@@ -3354,7 +3487,10 @@ export function App() {
       />
 
       {/* Unified Subtle Background Task Progress Pill (Desktop, Mobile & Console Mode) */}
-      <BackgroundTaskPill isConsoleMode={isConsoleMode} />
+      <BackgroundTaskPill
+        isConsoleMode={isConsoleMode}
+        onOpenLogs={handleOpenActivityLogs}
+      />
 
       {/* Anti-Softlock Emergency Recovery Banner */}
       {showEmergencyResetToast && (

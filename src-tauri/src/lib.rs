@@ -1,3 +1,4 @@
+pub mod app_log;
 pub mod autostart;
 pub mod cloud_sync;
 pub mod daemon;
@@ -2818,7 +2819,9 @@ pub async fn sync_all_libraries_core(
             let running = GameLauncher::get_running_games(sink.as_ref(), Some(db));
             if running.is_empty() {
                 if let Err(e) = sync_retroachievements_core(app_handle, db, &ra_user, &ra_key).await {
-                    eprintln!("[BackgroundSync] Notice while syncing RetroAchievements: {}", e);
+                    let msg = format!("Notice while syncing RetroAchievements: {}", e);
+                    eprintln!("[BackgroundSync] {}", msg);
+                    crate::app_log::record("warn", "BackgroundSync", &msg);
                 }
             }
         }
@@ -2858,7 +2861,9 @@ pub async fn sync_all_libraries_core(
             }
             Err(e) => {
                 // Silent logging, never interrupt the user
-                eprintln!("[BackgroundSync] Notice while scanning provider '{}': {}", p, e);
+                let msg = format!("Notice while scanning provider '{}': {}", p, e);
+                eprintln!("[BackgroundSync] {}", msg);
+                crate::app_log::record("warn", "BackgroundSync", &msg);
             }
         }
     }
@@ -2874,7 +2879,9 @@ pub async fn sync_all_libraries_core(
         let running = GameLauncher::get_running_games(sink.as_ref(), Some(db));
         if running.is_empty() {
             if let Err(e) = sync_retroachievements_core(app_handle, db, &ra_user, &ra_key).await {
-                eprintln!("[BackgroundSync] Notice while syncing RetroAchievements: {}", e);
+                let msg = format!("Notice while syncing RetroAchievements: {}", e);
+                eprintln!("[BackgroundSync] {}", msg);
+                crate::app_log::record("warn", "BackgroundSync", &msg);
             }
         }
     }
@@ -2901,7 +2908,9 @@ pub async fn sync_all_libraries_core(
                     total_res.installed += added as usize;
                 }
                 Err(e) => {
-                    eprintln!("[BackgroundSync] Notice while scanning console '{}': {}", console.name, e);
+                    let msg = format!("Notice while scanning console '{}': {}", console.name, e);
+                    eprintln!("[BackgroundSync] {}", msg);
+                    crate::app_log::record("warn", "BackgroundSync", &msg);
                 }
             }
         }
@@ -8174,10 +8183,25 @@ pub fn run() {
             open_plugins_folder,
             get_filesystem_roots,
             list_directory_entries,
-            get_native_gamepad_state
+            get_native_gamepad_state,
+            get_app_logs,
+            clear_app_logs
         ])
         .run(tauri::generate_context!())
         .expect("error while running OpenPlay application");
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+fn get_app_logs(limit: Option<usize>) -> Result<Vec<app_log::AppLogEntry>, String> {
+    Ok(app_log::get_entries(limit.unwrap_or(200)))
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+fn clear_app_logs() -> Result<(), String> {
+    app_log::clear_entries();
+    Ok(())
 }
 
 #[cfg(test)]

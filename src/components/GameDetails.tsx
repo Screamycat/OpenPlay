@@ -41,6 +41,7 @@ import {
   RefreshCw,
   Trash2,
   ChevronDown,
+  ChevronLeft,
   Crown,
   ShieldCheck,
   Target,
@@ -174,6 +175,7 @@ function createBadgeForGame(g: Game): GamePlatformBadge {
     // Check if game is an emulated title (including RetroAchievements-linked titles) or belongs to a specific console platform
     const platforms = (g.platforms || []).map((p) => p.toLowerCase().trim());
     const emu = (g.emulator_id || "").toLowerCase();
+    const isExplicitLocalOrManual = src === "local" || src === "manual";
     const isEmulated =
       src === "emulation" ||
       src.includes("retroachievements") ||
@@ -181,29 +183,30 @@ function createBadgeForGame(g: Game): GamePlatformBadge {
       g.id.startsWith("rom_") ||
       g.id.startsWith("ra_") ||
       Boolean(g.emulator_id) ||
-      platforms.some((p) =>
-        [
-          "switch",
-          "snes",
-          "nes",
-          "n64",
-          "gamecube",
-          "game boy",
-          "gba",
-          "nds",
-          "3ds",
-          "wii",
-          "ps1",
-          "ps2",
-          "ps3",
-          "psp",
-          "psvita",
-          "genesis",
-          "saturn",
-          "dreamcast",
-          "atari",
-        ].some((c) => p.includes(c))
-      );
+      (!isExplicitLocalOrManual &&
+        platforms.some((p) =>
+          [
+            "switch",
+            "snes",
+            "nes",
+            "n64",
+            "gamecube",
+            "game boy",
+            "gba",
+            "nds",
+            "3ds",
+            "wii",
+            "ps1",
+            "ps2",
+            "ps3",
+            "psp",
+            "psvita",
+            "genesis",
+            "saturn",
+            "dreamcast",
+            "atari",
+          ].some((c) => p.includes(c))
+        ));
 
     if (isEmulated) {
       // 0. Nintendo Switch 2 (checked BEFORE Switch 1 so "switch 2" never collides with "switch")
@@ -531,7 +534,7 @@ function createBadgeForGame(g: Game): GamePlatformBadge {
       src === "googleplay" ||
       src === "google play" ||
       src === "google play games" ||
-      platforms.includes("android")
+      g.id.startsWith("android_")
     ) {
       return {
         id: "android",
@@ -623,10 +626,12 @@ interface GameDetailsProps {
   trailerMuted?: boolean;
   trailerVolume?: number;
   lastPlayedDateFormat?: "date_and_time" | "date_only";
+  onBack?: () => void;
 }
 
 export const GameDetails: React.FC<GameDetailsProps> = ({
   game,
+  onBack,
   onLaunch,
   onInstall,
   onStop,
@@ -1110,11 +1115,32 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
     <div
       data-theme-part="game-details"
       data-gamepad-zone="game-details"
-      className="@container relative flex-1 w-full h-full bg-transparent overflow-hidden select-text font-sans"
+      className="@container relative flex-1 w-full h-full bg-transparent overflow-hidden select-text font-sans flex flex-col"
     >
+      {/* Portrait Mobile Drill-Down Back Bar */}
+      {onBack && (
+        <div className="shrink-0 h-10 px-3 bg-black/30 backdrop-blur-md border-b border-white/10 flex items-center justify-between gap-2 z-30">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center space-x-1 px-2 py-1 -ml-1 rounded-lg text-xs font-semibold text-zinc-200 hover:text-white hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0"
+          >
+            <ChevronLeft className="w-4 h-4" />
+            <span>Library</span>
+          </button>
+          <span className="text-xs font-bold text-zinc-200 truncate text-right">
+            {game.title}
+          </span>
+        </div>
+      )}
+
       {/* Static bottom-fade mask wrapper (kept off the scrolling element so GPU tiled scroll compositing stays fast) */}
       <div
-        className="w-full h-[calc(100%-46px)] @[620px]:h-[calc(100%-72px)] @[880px]:h-[calc(100%-80px)] overflow-hidden"
+        className={`w-full ${
+          onBack
+            ? "flex-1 min-h-0 pb-[46px]"
+            : "h-[calc(100%-46px)] @[620px]:h-[calc(100%-72px)] @[880px]:h-[calc(100%-80px)]"
+        } overflow-hidden`}
         style={{
           WebkitMaskImage:
             "linear-gradient(to bottom, black 0px, black calc(100% - 65px), rgba(0,0,0,0.8) calc(100% - 45px), rgba(0,0,0,0.35) calc(100% - 25px), rgba(0,0,0,0.08) calc(100% - 10px), transparent 100%)",
@@ -1132,7 +1158,11 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
         <div
           data-theme-part="hero-banner"
           style={{ aspectRatio: "var(--theme-hero-aspect, 96 / 31)" }}
-          className="relative w-full select-none max-h-[92px] @[480px]:max-h-[98px] @[620px]:max-h-none min-h-[82px] @[620px]:min-h-0 mb-1 @[620px]:mb-[74px] @[860px]:mb-[100px]"
+          className={`relative w-full select-none ${
+            onBack
+              ? "max-h-[144px] min-h-[124px] mb-2"
+              : "max-h-[92px] @[480px]:max-h-[98px] @[620px]:max-h-none min-h-[82px] @[620px]:min-h-0 mb-1 @[620px]:mb-[74px] @[860px]:mb-[100px]"
+          }`}
         >
           {/* Background Hero Art with Pure Alpha Mask Fading & Key-Preserving Zero-Flash Morphing */}
           {heroLayers.length > 0 ? (
@@ -1867,6 +1897,7 @@ export const GameDetails: React.FC<GameDetailsProps> = ({
                           src={ytEmbed}
                           title={activeTrailer.name || "Game Trailer"}
                           className="w-full h-full border-0 rounded-xl"
+                          referrerPolicy="strict-origin-when-cross-origin"
                           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                           allowFullScreen
                           onLoad={(e) => {

@@ -14,6 +14,7 @@ import {
   Palette,
   Blocks,
   Tv,
+  Trophy,
 } from "lucide-react";
 import { ConnectedLibraryItem } from "../types/backup";
 import { PlatformIcon } from "./icons/PlatformIcons";
@@ -25,6 +26,8 @@ interface LeftDrawerProps {
   onOpenLibraryManager: () => void;
   onOpenThemes?: () => void;
   onOpenPlugins?: () => void;
+  onOpenAchievementHub?: () => void;
+  hunterLevel?: number;
   onOpenSettings: (tab?: string) => void;
   gameCount?: number;
   onRefreshAll: () => void;
@@ -44,6 +47,8 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   onOpenLibraryManager,
   onOpenThemes,
   onOpenPlugins,
+  onOpenAchievementHub,
+  hunterLevel,
   onOpenSettings,
   onRefreshAll,
   onRefreshAllLibraries,
@@ -158,6 +163,28 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
 
         {/* Navigation Items */}
         <div data-theme-part="drawer-menu" className="flex-1 min-h-0 overflow-y-auto lg:overflow-visible p-3 space-y-1.5 text-xs">
+          {/* Achievements Hub (Portrait mobile quick access) */}
+          {onOpenAchievementHub && (
+            <button
+              onClick={() => {
+                onClose();
+                onOpenAchievementHub();
+              }}
+              className="sm:hidden w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl bg-amber-400/10 hover:bg-amber-400/15 text-amber-200 border border-amber-400/25 font-semibold transition-all shadow-sm cursor-pointer group"
+            >
+              <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
+              <div className="text-left flex-1 min-w-0">
+                <div className="text-amber-100">Achievements Hub</div>
+                <div className="text-[10px] text-amber-300/70 font-normal truncate">
+                  Trophies & Hunter Level
+                </div>
+              </div>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-400/15 border border-amber-400/30 text-amber-300 font-bold">
+                Lv {hunterLevel || 1}
+              </span>
+            </button>
+          )}
+
           {/* Library Button */}
           <button
             onClick={() => {

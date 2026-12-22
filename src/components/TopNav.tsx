@@ -151,7 +151,13 @@ export const TopNav: React.FC<TopNavProps> = ({
         </button>
 
         {/* 1. Filters (All / Installed / Uninstalled / Down Arrow dropdown) */}
-        <div ref={filterContainerRef} data-theme-part="nav-filters" className="relative shrink-0">
+        <div
+          ref={filterContainerRef}
+          data-theme-part="nav-filters"
+          className={`relative shrink-0 ${
+            isCompactSearchOpen || searchQuery ? "hidden sm:block" : ""
+          }`}
+        >
           <div className="flex items-center bg-black/40 rounded-lg p-0.5 border border-white/10 text-[11px] lg:text-xs">
             <button
               onClick={() => onStatusFilterChange("all")}
@@ -290,20 +296,27 @@ export const TopNav: React.FC<TopNavProps> = ({
         </div>
 
         {/* 2. Sort & Group Dropdown */}
-        <SortDropdown
-          sortBy={sortBy}
-          onSortByChange={onSortByChange}
-          sortDirection={sortDirection}
-          onToggleSortDirection={onToggleSortDirection}
-          onSetSortDirection={(dir) => {
-            if (dir !== sortDirection) onToggleSortDirection();
-          }}
-          groupBy={groupBy}
-          onGroupByChange={onGroupByChange}
-        />
+        <div className={isCompactSearchOpen || searchQuery ? "hidden sm:block" : "shrink-0"}>
+          <SortDropdown
+            sortBy={sortBy}
+            onSortByChange={onSortByChange}
+            sortDirection={sortDirection}
+            onToggleSortDirection={onToggleSortDirection}
+            onSetSortDirection={(dir) => {
+              if (dir !== sortDirection) onToggleSortDirection();
+            }}
+            groupBy={groupBy}
+            onGroupByChange={onGroupByChange}
+          />
+        </div>
 
         {/* 3. Search Input Box (Collapsible on compact screens < lg, always open on desktop) */}
-        <div data-theme-part="nav-search" className="relative shrink min-w-0">
+        <div
+          data-theme-part="nav-search"
+          className={`relative min-w-0 ${
+            isCompactSearchOpen || searchQuery ? "flex-1 sm:flex-none sm:shrink" : "shrink"
+          }`}
+        >
           {!isCompactSearchOpen && !searchQuery && (
             <button
               type="button"
@@ -331,7 +344,7 @@ export const TopNav: React.FC<TopNavProps> = ({
                 if (!searchQuery) setIsCompactSearchOpen(false);
               }}
               placeholder="Search..."
-              className="w-28 sm:w-36 lg:w-40 xl:w-52 pl-7 lg:pl-8 pr-7 lg:pr-8 py-1 lg:py-1.5 text-xs bg-black/40 text-slate-100 border border-white/10 rounded-full focus:outline-none focus:border-white/30 focus:ring-1 focus:ring-white/20 placeholder-slate-500 transition-all font-sans"
+              className="w-full sm:w-36 lg:w-40 xl:w-52 pl-7 lg:pl-8 pr-7 lg:pr-8 py-1 lg:py-1.5 text-xs bg-black/40 text-slate-100 border border-white/10 rounded-full focus:outline-none focus:border-white/30 focus:ring-1 focus:ring-white/20 placeholder-slate-500 transition-all font-sans"
             />
             {(searchQuery || isCompactSearchOpen) && (
               <button
@@ -377,12 +390,12 @@ export const TopNav: React.FC<TopNavProps> = ({
           </button>
         )}
 
-        {/* Achievement Hunter Button */}
+        {/* Achievement Hunter Button (shown in LeftDrawer on < sm portrait to keep top bar slim) */}
         {onOpenAchievementHub && (
           <button
             onClick={onOpenAchievementHub}
             title="Open Achievement Hub"
-            className="flex items-center space-x-1 lg:space-x-1.5 px-2 lg:px-2.5 py-1.5 rounded-lg bg-amber-400/10 hover:bg-amber-400/20 text-amber-300 border border-amber-400/30 transition-all cursor-pointer text-[11px] lg:text-xs font-bold shadow-xs group"
+            className="hidden sm:flex items-center space-x-1 lg:space-x-1.5 px-2 lg:px-2.5 py-1.5 rounded-lg bg-amber-400/10 hover:bg-amber-400/20 text-amber-300 border border-amber-400/30 transition-all cursor-pointer text-[11px] lg:text-xs font-bold shadow-xs group"
           >
             <Trophy className="w-3.5 h-3.5 text-amber-400 group-hover:scale-110 transition-transform shrink-0" />
             <span className="leading-none flex items-center">Lv {hunterLevel || 1}</span>
@@ -392,8 +405,8 @@ export const TopNav: React.FC<TopNavProps> = ({
           </button>
         )}
 
-        {/* View Mode Switcher */}
-        <div className="flex items-center bg-black/40 rounded-lg p-0.5 border border-white/10">
+        {/* View Mode Switcher (hidden on < sm portrait where native drill-down is used) */}
+        <div className="hidden sm:flex items-center bg-black/40 rounded-lg p-0.5 border border-white/10">
           <button
             onClick={() => onViewModeChange("split")}
             title="Split Grid & Details View"

@@ -17,10 +17,12 @@ interface TrackedTask extends BackgroundTaskPayload {
 
 interface BackgroundTaskPillProps {
   isConsoleMode?: boolean;
+  onOpenLogs?: () => void;
 }
 
 export const BackgroundTaskPill: React.FC<BackgroundTaskPillProps> = ({
   isConsoleMode = false,
+  onOpenLogs,
 }) => {
   const [tasks, setTasks] = useState<Record<string, TrackedTask>>({});
   const [isExpanded, setIsExpanded] = useState(false);
@@ -221,15 +223,23 @@ export const BackgroundTaskPill: React.FC<BackgroundTaskPillProps> = ({
       <button
         type="button"
         onClick={() => {
-          if (extraCount > 0) {
+          if (extraCount > 0 && primary.status !== "error") {
             setIsExpanded((v) => !v);
+          } else if (onOpenLogs) {
+            setIsExpanded(false);
+            onOpenLogs();
+            if (primary.status === "error" || primary.status === "completed") {
+              dismissTask(primary.id);
+            }
           } else if (primary.status === "error" || primary.status === "completed") {
             dismissTask(primary.id);
           }
         }}
         title={
-          extraCount > 0
+          extraCount > 0 && primary.status !== "error"
             ? "Click to view active background tasks"
+            : onOpenLogs
+            ? `${primary.title}${primaryDetail ? `: ${primaryDetail}` : ""} — Click to view logs`
             : primaryDetail
             ? `${primary.title}: ${primaryDetail}`
             : primary.title
@@ -240,7 +250,7 @@ export const BackgroundTaskPill: React.FC<BackgroundTaskPillProps> = ({
             : primary.status === "completed"
             ? "bg-[#0c1614]/92 border-emerald-500/35 cursor-pointer"
             : "bg-[#0d1018]/92 border-white/15"
-        } ${extraCount > 0 ? "cursor-pointer hover:border-white/30" : ""}`}
+        } ${extraCount > 0 || onOpenLogs ? "cursor-pointer hover:border-white/30" : ""}`}
       >
         {/* Status Icon */}
         {primary.status === "running" ? (
@@ -306,7 +316,15 @@ export const BackgroundTaskPill: React.FC<BackgroundTaskPillProps> = ({
             return (
               <div
                 key={task.id}
-                className="relative overflow-hidden rounded-xl bg-white/[0.04] border border-white/8 px-2.5 py-2"
+                onClick={() => {
+                  if (task.status === "error" && onOpenLogs) {
+                    setIsExpanded(false);
+                    onOpenLogs();
+                  }
+                }}
+                className={`relative overflow-hidden rounded-xl bg-white/[0.04] border border-white/8 px-2.5 py-2 ${
+                  task.status === "error" && onOpenLogs ? "cursor-pointer hover:border-rose-500/40" : ""
+                }`}
               >
                 <div className="flex items-center justify-between gap-2 text-[11px]">
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -359,6 +377,18 @@ export const BackgroundTaskPill: React.FC<BackgroundTaskPillProps> = ({
               </div>
             );
           })}
+          {onOpenLogs && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsExpanded(false);
+                onOpenLogs();
+              }}
+              className="w-full py-1.5 rounded-lg text-[10px] font-semibold text-white/55 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer text-center"
+            >
+              View Activity & Error Logs
+            </button>
+          )}
         </div>
       )}
     </div>

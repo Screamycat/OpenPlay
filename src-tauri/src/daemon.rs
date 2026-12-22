@@ -219,11 +219,16 @@ async fn execute_rpc_request(
             result: Some(val),
             error: None,
         },
-        Err(err) => RpcResponse {
-            id: req.id,
-            result: None,
-            error: Some(err),
-        },
+        Err(err) => {
+            if req.method != "get_game_current_players" && req.method != "get_steam_current_players" {
+                crate::app_log::record("error", &req.method, &err);
+            }
+            RpcResponse {
+                id: req.id,
+                result: None,
+                error: Some(err),
+            }
+        }
     };
 
     serde_json::to_string(&resp).unwrap_or_default()
@@ -2451,6 +2456,19 @@ pub async fn handle_rpc_call(
             Ok(serde_json::json!({ "ok": true }))
         }
 
+        "get_app_logs" => {
+            let limit = params
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(200) as usize;
+            let entries = crate::app_log::get_entries(limit);
+            Ok(serde_json::to_value(entries).map_err(|e| e.to_string())?)
+        }
+        "clear_app_logs" => {
+            crate::app_log::clear_entries();
+            Ok(serde_json::Value::Null)
+        }
+
         unknown => {
             eprintln!("[openplay-core] Unknown method invoked: {}", unknown);
             Err(format!("Method '{}' is not recognized by openplay-core", unknown))
@@ -2467,6 +2485,14 @@ fn emit_task_progress(
     total: Option<usize>,
     status: &str,
 ) {
+    if status == "error" {
+        crate::app_log::record("error", title, detail.unwrap_or("Task failed"));
+    } else if status == "completed" {
+        crate::app_log::record("info", title, detail.unwrap_or("Completed"));
+    } else if status == "running" && current.is_none() {
+        crate::app_log::record("info", title, detail.unwrap_or("Started"));
+    }
+
     emitter.emit(
         "background-task-progress",
         &serde_json::json!({

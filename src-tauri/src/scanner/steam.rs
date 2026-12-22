@@ -1121,105 +1121,321 @@ impl SteamScanner {
         data.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())
     }
 
-    /// Scans uninstalled games from localconfig.vdf history
+    /// Reads all owned App IDs from Steam's local `appcache/packageinfo.vdf` (skipping `pkg_id == 0`
+    /// which holds global free base tools/dedicated servers). This captures newly purchased games
+    /// immediately — even with 0 playtime and even on private Steam profiles.
+    pub fn get_owned_appids_from_packageinfo(steam_dir: &Path) -> std::collections::HashSet<String> {
+        let mut owned = std::collections::HashSet::new();
+        let pkg_path = steam_dir.join("appcache").join("packageinfo.vdf");
+        let Ok(data) = fs::read(&pkg_path) else {
+            return owned;
+        };
+        if data.len() < 8 {
+            return owned;
+        }
+
+        let magic = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+        // Steam binary packageinfo.vdf magic:
+        // 0x06565527 (v27): 20-byte sha1 + 4-byte change_number
+        // 0x06565528 (v28): 20-byte sha1 + 4-byte change_number + 8-byte pics_token
+        let header_skip = match magic {
+            0x0656_5527 => 24usize,
+            0x0656_5528 => 32usize,
+            _ => return owned,
+        };
+
+        fn read_cstr(buf: &[u8], pos: &mut usize) -> Option<String> {
+            let start = *pos;
+            let rel_end = buf[start..].iter().position(|&b| b == 0)?;
+            *pos = start + rel_end + 1;
+            Some(String::from_utf8_lossy(&buf[start..start + rel_end]).into_owned())
+        }
+
+        fn skip_or_collect_kv(
+            buf: &[u8],
+            pos: &mut usize,
+            in_appids: bool,
+            collect: bool,
+            out: &mut std::collections::HashSet<String>,
+        ) -> bool {
+            while *pos < buf.len() {
+                let tag = buf[*pos];
+                *pos += 1;
+                if tag == 8 {
+                    return true;
+                }
+                let Some(key) = read_cstr(buf, pos) else {
+                    return false;
+                };
+                match tag {
+                    0 => {
+                        let child_is_appids = key.eq_ignore_ascii_case("appids");
+                        if !skip_or_collect_kv(buf, pos, child_is_appids, collect, out) {
+                            return false;
+                        }
+                    }
+                    1 => {
+                        if read_cstr(buf, pos).is_none() {
+                            return false;
+                        }
+                    }
+                    2 | 3 | 4 | 6 => {
+                        if *pos + 4 > buf.len() {
+                            return false;
+                        }
+                        if tag == 2 && in_appids && collect {
+                            let appid = u32::from_le_bytes([
+                                buf[*pos],
+                                buf[*pos + 1],
+                                buf[*pos + 2],
+                                buf[*pos + 3],
+                            ]);
+                            if appid > 0 {
+                                out.insert(appid.to_string());
+                            }
+                        }
+                        *pos += 4;
+                    }
+                    7 => {
+                        if *pos + 8 > buf.len() {
+                            return false;
+                        }
+                        *pos += 8;
+                    }
+                    5 => {
+                        // UTF-16 null-terminated string
+                        while *pos + 1 < buf.len() {
+                            let lo = buf[*pos];
+                            let hi = buf[*pos + 1];
+                            *pos += 2;
+                            if lo == 0 && hi == 0 {
+                                break;
+                            }
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+            false
+        }
+
+        let mut pos = 8usize;
+        while pos + 4 <= data.len() {
+            let pkg_id = u32::from_le_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
+            pos += 4;
+            if pkg_id == 0xFFFF_FFFF {
+                break;
+            }
+            if pos + header_skip > data.len() {
+                break;
+            }
+            pos += header_skip;
+            let collect = pkg_id != 0;
+            if !skip_or_collect_kv(&data, &mut pos, false, collect, &mut owned) {
+                break;
+            }
+        }
+
+        owned
+    }
+
+    /// Batch-resolves Steam App IDs to game names via `IStoreBrowseService/GetItems/v1` (up to 80 per call,
+    /// no API key needed), filtering strictly to actual games (`type == 0`) so DLCs/demos/tools are excluded.
+    pub async fn fetch_store_game_names_batch(
+        client: &reqwest::Client,
+        appids: &[String],
+    ) -> std::collections::HashMap<String, String> {
+        let mut resolved = std::collections::HashMap::new();
+        for chunk in appids.chunks(80) {
+            let ids_json: Vec<serde_json::Value> = chunk
+                .iter()
+                .filter_map(|s| s.parse::<u64>().ok())
+                .map(|id| serde_json::json!({ "appid": id }))
+                .collect();
+            if ids_json.is_empty() {
+                continue;
+            }
+            let input = serde_json::json!({
+                "ids": ids_json,
+                "context": {
+                    "language": "english",
+                    "country_code": "US"
+                }
+            });
+            let Ok(resp) = client
+                .get("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/")
+                .query(&[("input_json", input.to_string())])
+                .header("User-Agent", "OpenPlay/1.2.0")
+                .send()
+                .await
+            else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(json) = resp.json::<serde_json::Value>().await else {
+                continue;
+            };
+            if let Some(items) = json
+                .get("response")
+                .and_then(|r| r.get("store_items"))
+                .and_then(|v| v.as_array())
+            {
+                for item in items {
+                    // Store item type 0 = Game (excludes 1=Demo, 2=Mod, 4=DLC, 6=Software, 9=Soundtrack, etc.)
+                    let item_type = item.get("type").and_then(|v| v.as_i64()).unwrap_or(-1);
+                    if item_type != 0 {
+                        continue;
+                    }
+                    let Some(aid) = item.get("appid").and_then(|v| v.as_u64()) else {
+                        continue;
+                    };
+                    let Some(name) = item
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    resolved.insert(aid.to_string(), name.to_string());
+                }
+            }
+        }
+        resolved
+    }
+
+    /// Scans uninstalled owned Steam games from `appcache/packageinfo.vdf` AND `localconfig.vdf` history.
     pub async fn scan_uninstalled_from_localconfig(
         steam_dir: &Path,
         installed_appids: &std::collections::HashSet<String>,
     ) -> Vec<Game> {
-        let playtimes = Self::get_user_playtimes(steam_dir);
-        let mut uninstalled = Vec::new();
+        let play_history = Self::get_user_play_history(steam_dir);
+        let owned_from_pkg = Self::get_owned_appids_from_packageinfo(steam_dir);
 
-        // Sort candidates by playtime descending so most played uninstalled games come first
-        let mut candidates: Vec<(String, u64)> = playtimes
+        let mut candidate_set: std::collections::HashSet<String> = owned_from_pkg;
+        for aid in play_history.keys() {
+            candidate_set.insert(aid.clone());
+        }
+
+        let mut candidate_ids: Vec<String> = candidate_set
             .into_iter()
-            .filter(|(aid, _)| !installed_appids.contains(aid) && !Self::is_blacklisted_app(aid, ""))
+            .filter(|aid| !installed_appids.contains(aid) && !Self::is_blacklisted_app(aid, ""))
             .collect();
-        candidates.sort_by(|a, b| b.1.cmp(&a.1));
+        // Sort newest / highest App IDs first so newly purchased games are prioritized
+        candidate_ids.sort_by(|a, b| {
+            let na = a.parse::<u64>().unwrap_or(0);
+            let nb = b.parse::<u64>().unwrap_or(0);
+            nb.cmp(&na)
+        });
 
         let client = crate::http::client();
+        let mut names_map = Self::fetch_store_game_names_batch(&client, &candidate_ids).await;
 
-        // Process top 60 candidates in parallel chunks of 8
-        for chunk in candidates.into_iter().take(60).collect::<Vec<_>>().chunks(8) {
+        // Fallback to single appdetails only for played games not returned by the batch store API (e.g. delisted)
+        let missed_played: Vec<String> = candidate_ids
+            .iter()
+            .filter(|aid| {
+                !names_map.contains_key(*aid)
+                    && play_history.get(*aid).map(|(pt, _)| *pt > 0).unwrap_or(false)
+            })
+            .take(20)
+            .cloned()
+            .collect();
+
+        for chunk in missed_played.chunks(8) {
             let mut join_set = tokio::task::JoinSet::new();
-            for (appid, playtime_sec) in chunk {
+            for appid in chunk {
                 let client = client.clone();
                 let aid = appid.clone();
-                let pt = *playtime_sec;
                 join_set.spawn(async move {
                     let maybe_name = Self::fetch_app_name(&client, &aid).await;
-                    (aid, pt, maybe_name)
+                    (aid, maybe_name)
                 });
             }
-
             while let Some(res) = join_set.join_next().await {
-                if let Ok((appid, playtime_sec, Some(name))) = res {
-                    if Self::is_blacklisted_app(&appid, &name) {
-                        continue;
-                    }
-
-                    let (cover, hero, logo, icon) = Self::find_artwork(steam_dir, &appid);
-                    let links = vec![
-                        GameLink {
-                            title: "Store Page".to_string(),
-                            url: format!("https://store.steampowered.com/app/{}", appid),
-                        },
-                        GameLink {
-                            title: "Community Hub".to_string(),
-                            url: format!("https://steamcommunity.com/app/{}", appid),
-                        },
-                    ];
-
-                    let game = Game {
-                        id: format!("steam_{}", appid),
-                        title: name.clone(),
-                        sorting_title: Some(name),
-                        source: "Steam".to_string(),
-                        source_id: Some(appid),
-                        install_directory: None,
-                        executable_path: None,
-                        launch_arguments: None,
-                        is_installed: false,
-                        is_favorite: false,
-                        cover_image: cover,
-                        background_image: hero,
-                        logo_image: logo,
-                        icon_image: icon,
-                        developer: None,
-                        publisher: None,
-                        release_date: None,
-                        genres: Vec::new(),
-                        features: Vec::new(),
-                        platforms: vec!["Windows".to_string(), "Linux".to_string()],
-                        community_score: None,
-                        user_rating: None,
-                        playtime_seconds: playtime_sec,
-                        last_played: None,
-                        date_added: Some(chrono::Local::now().format("%Y-%m-%d").to_string()),
-                        completion_status: Some("Not Played".to_string()),
-                        description: None,
-                        notes: None,
-                        links,
-                        screenshots: Vec::new(),
-                        trailers: Vec::new(),
-                        age_rating: None,
-                        critic_score: None,
-                        series: None,
-                        hltb_main: None,
-                        hltb_extra: None,
-                        hltb_completionist: None,
-                        size_on_disk: None,
-                        tags: Vec::new(),
-                        categories: Vec::new(),
-                        region: None,
-                        play_count: Some(0),
-                        is_hidden: false,
-                        play_actions: Vec::new(),
-                        ..Default::default()
-                    };
-
-                    uninstalled.push(game);
+                if let Ok((aid, Some(name))) = res {
+                    names_map.insert(aid, name);
                 }
             }
+        }
+
+        let mut uninstalled = Vec::new();
+        for appid in candidate_ids {
+            let Some(name) = names_map.remove(&appid) else {
+                continue;
+            };
+            if Self::is_blacklisted_app(&appid, &name) {
+                continue;
+            }
+
+            let (playtime_sec, last_played_opt) = play_history
+                .get(&appid)
+                .cloned()
+                .unwrap_or((0, None));
+
+            let (cover, hero, logo, icon) = Self::find_artwork(steam_dir, &appid);
+            let links = vec![
+                GameLink {
+                    title: "Store Page".to_string(),
+                    url: format!("https://store.steampowered.com/app/{}", appid),
+                },
+                GameLink {
+                    title: "Community Hub".to_string(),
+                    url: format!("https://steamcommunity.com/app/{}", appid),
+                },
+            ];
+
+            let game = Game {
+                id: format!("steam_{}", appid),
+                title: name.clone(),
+                sorting_title: Some(name),
+                source: "Steam".to_string(),
+                source_id: Some(appid),
+                install_directory: None,
+                executable_path: None,
+                launch_arguments: None,
+                is_installed: false,
+                is_favorite: false,
+                cover_image: cover,
+                background_image: hero,
+                logo_image: logo,
+                icon_image: icon,
+                developer: None,
+                publisher: None,
+                release_date: None,
+                genres: Vec::new(),
+                features: Vec::new(),
+                platforms: vec!["Windows".to_string(), "Linux".to_string()],
+                community_score: None,
+                user_rating: None,
+                playtime_seconds: playtime_sec,
+                last_played: last_played_opt,
+                date_added: Some(chrono::Local::now().format("%Y-%m-%d").to_string()),
+                completion_status: Some("Not Played".to_string()),
+                description: None,
+                notes: None,
+                links,
+                screenshots: Vec::new(),
+                trailers: Vec::new(),
+                age_rating: None,
+                critic_score: None,
+                series: None,
+                hltb_main: None,
+                hltb_extra: None,
+                hltb_completionist: None,
+                size_on_disk: None,
+                tags: Vec::new(),
+                categories: Vec::new(),
+                region: None,
+                play_count: Some(0),
+                is_hidden: false,
+                play_actions: Vec::new(),
+                ..Default::default()
+            };
+
+            uninstalled.push(game);
         }
 
         uninstalled
@@ -1573,5 +1789,60 @@ mod tests {
         for g in uninstalled.iter().take(10) {
             println!(" - {} (ID: {}, Playtime: {}m, Installed: {})", g.title, g.id, g.playtime_seconds / 60, g.is_installed);
         }
+    }
+
+    #[test]
+    fn test_parse_packageinfo_vdf() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "openplay_test_pkginfo_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let appcache_dir = temp_dir.join("appcache");
+        fs::create_dir_all(&appcache_dir).expect("create temp appcache dir");
+
+        let mut buf: Vec<u8> = Vec::new();
+        // Header: magic (v28 = 0x06565528) + universe (1)
+        buf.extend_from_slice(&0x0656_5528u32.to_le_bytes());
+        buf.extend_from_slice(&1u32.to_le_bytes());
+
+        // Helper to write a single package record
+        let write_pkg = |out: &mut Vec<u8>, pkg_id: u32, appids: &[u32]| {
+            out.extend_from_slice(&pkg_id.to_le_bytes());
+            // 20-byte sha1 + 4-byte change_number + 8-byte pics_token = 32 bytes
+            out.extend_from_slice(&[0u8; 32]);
+            // Root object keyed by pkg_id
+            out.push(0);
+            out.extend_from_slice(pkg_id.to_string().as_bytes());
+            out.push(0);
+            // Nested "appids" object
+            out.push(0);
+            out.extend_from_slice(b"appids\0");
+            for (i, aid) in appids.iter().enumerate() {
+                out.push(2); // int32/uint32
+                out.extend_from_slice(i.to_string().as_bytes());
+                out.push(0);
+                out.extend_from_slice(&aid.to_le_bytes());
+            }
+            out.push(8); // end appids
+            out.push(8); // end pkg_id object
+            out.push(8); // end implicit package root KV map
+        };
+
+        // pkg_id == 0 (global base tools - must be skipped)
+        write_pkg(&mut buf, 0, &[90]);
+        // pkg_id == 12345 (user owned package - must be included)
+        write_pkg(&mut buf, 12345, &[3405340, 1145350]);
+        // Terminator
+        buf.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+
+        let pkg_path = appcache_dir.join("packageinfo.vdf");
+        fs::write(&pkg_path, &buf).expect("write synthetic packageinfo.vdf");
+
+        let parsed = SteamScanner::get_owned_appids_from_packageinfo(&temp_dir);
+        let _ = fs::remove_dir_all(&temp_dir);
+
+        assert!(parsed.contains("3405340"), "Expected owned appid 3405340");
+        assert!(parsed.contains("1145350"), "Expected owned appid 1145350");
+        assert!(!parsed.contains("90"), "pkg_id 0 appid 90 must be skipped");
     }
 }

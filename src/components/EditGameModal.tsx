@@ -679,12 +679,12 @@ export const EditGameModal: React.FC<EditGameModalProps> = ({
           </button>
         </div>
 
-        {/* Modal Body: Left Sidebar Tabs + Right Scrollable Form Pane */}
-        <div className="flex-1 flex overflow-hidden">
-          {/* Left Tabs Sidebar (~210px) */}
+        {/* Modal Body: Horizontal tab strip on < sm portrait, Left Sidebar on >= sm */}
+        <div className="flex-1 flex flex-col sm:flex-row overflow-hidden">
+          {/* Left Tabs Sidebar (~210px) / Mobile Horizontal Tabs */}
           <div
             data-gamepad-tabs="true"
-            className="w-52 border-r border-white/10 bg-white/[0.02] p-2.5 space-y-1 shrink-0 overflow-y-auto"
+            className="w-full sm:w-52 border-b sm:border-b-0 sm:border-r border-white/10 bg-white/[0.02] p-2 sm:p-2.5 flex sm:flex-col gap-1 sm:gap-0 sm:space-y-1 shrink-0 overflow-x-auto sm:overflow-x-hidden sm:overflow-y-auto no-scrollbar"
           >
             {tabs.map((tab) => {
               const Icon = tab.icon;
@@ -695,14 +695,14 @@ export const EditGameModal: React.FC<EditGameModalProps> = ({
                   type="button"
                   data-gamepad-tab-active={isActive ? "true" : undefined}
                   onClick={() => setActiveTab(tab.key)}
-                  className={`w-full flex items-center space-x-2.5 px-3 py-2.5 rounded-xl text-left text-xs transition-all cursor-pointer ${
+                  className={`shrink-0 sm:w-full flex items-center space-x-2 sm:space-x-2.5 px-2.5 sm:px-3 py-1.5 sm:py-2.5 rounded-xl text-left text-xs transition-all cursor-pointer whitespace-nowrap ${
                     isActive
                       ? "bg-white/15 text-white font-semibold border border-white/15 shadow-sm"
                       : "text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.05]"
                   }`}
                 >
                   <Icon
-                    className={`w-4 h-4 shrink-0 transition-colors ${
+                    className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 transition-colors ${
                       isActive ? "text-white" : "text-zinc-400"
                     }`}
                   />
@@ -716,7 +716,7 @@ export const EditGameModal: React.FC<EditGameModalProps> = ({
           <form
             id="edit-game-form"
             onSubmit={handleSave}
-            className="flex-1 overflow-y-auto p-6 space-y-6 bg-transparent"
+            className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-6 bg-transparent"
           >
             {/* TAB 1: GENERAL */}
             {activeTab === "general" && (

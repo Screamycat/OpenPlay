@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   X,
   Sliders,
@@ -30,6 +30,7 @@ import {
   Lightbulb,
   Copy,
   Send,
+  ChevronDown,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -75,6 +76,7 @@ interface SettingsModalProps {
   onSaveConfig: (updated: AppConfig) => void;
   initialTab?: string;
   initialUpdateResult?: UpdateCheckResult | null;
+  focusLogsTrigger?: number;
 }
 
 type SettingsTab =
@@ -97,6 +99,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onReloadGames,
   initialTab,
   initialUpdateResult,
+  focusLogsTrigger,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>(
     (initialTab as SettingsTab) || "general"
@@ -169,6 +172,53 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     is_appimage?: boolean;
   } | null>(null);
   const [copiedDiagnostics, setCopiedDiagnostics] = useState(false);
+  // Activity & Error Logs state (discreet collapsible section in About tab)
+  const [logsExpanded, setLogsExpanded] = useState(false);
+  const [appLogs, setAppLogs] = useState<
+    Array<{ timestamp: string; level: string; source: string; message: string }>
+  >([]);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsFilter, setLogsFilter] = useState<"all" | "errors">("all");
+  const [copiedLogs, setCopiedLogs] = useState(false);
+  const logsSectionRef = useRef<HTMLDivElement>(null);
+
+  const loadAppLogs = async () => {
+    setLogsLoading(true);
+    try {
+      const entries = await invoke<
+        Array<{ timestamp: string; level: string; source: string; message: string }>
+      >("get_app_logs", { limit: 200 });
+      setAppLogs(Array.isArray(entries) ? entries : []);
+    } catch {
+      setAppLogs([]);
+    } finally {
+      setLogsLoading(false);
+    }
+  };
+
+  const handleClearLogs = async () => {
+    try {
+      await invoke("clear_app_logs");
+      setAppLogs([]);
+    } catch (err) {
+      console.warn("Failed to clear logs:", err);
+    }
+  };
+
+  const handleCopyLogs = async () => {
+    const filtered = logsFilter === "errors"
+      ? appLogs.filter((l) => l.level === "error" || l.level === "warn")
+      : appLogs;
+    const text = filtered
+      .map((l) => `[${l.timestamp}] [${l.level.toUpperCase()}] [${l.source}] ${l.message}`)
+      .join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedLogs(true);
+      window.setTimeout(() => setCopiedLogs(false), 1800);
+    } catch {}
+  };
+
   const [availableRunners, setAvailableRunners] = useState<RunnerInfo[]>([]);
   const {
     isControllerConnected,
@@ -222,14 +272,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [initialUpdateResult]);
 
   useEffect(() => {
-    if (isOpen && activeTab === "about" && !systemInfo) {
-      invoke<{ version: string; os: string; arch: string; is_appimage?: boolean }>(
-        "get_system_info"
-      )
-        .then((info) => setSystemInfo(info))
-        .catch(() => {});
+    if (isOpen && activeTab === "about") {
+      if (!systemInfo) {
+        invoke<{ version: string; os: string; arch: string; is_appimage?: boolean }>(
+          "get_system_info"
+        )
+          .then((info) => setSystemInfo(info))
+          .catch(() => {});
+      }
+      loadAppLogs();
     }
   }, [isOpen, activeTab, systemInfo]);
+
+  useEffect(() => {
+    if (isOpen && focusLogsTrigger && focusLogsTrigger > 0) {
+      setActiveTab("about");
+      setLogsExpanded(true);
+      loadAppLogs();
+      const timer = window.setTimeout(() => {
+        logsSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }, 80);
+      return () => window.clearTimeout(timer);
+    }
+  }, [isOpen, focusLogsTrigger]);
 
   useEffect(() => {
     let isMounted = true;
@@ -472,12 +537,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        {/* Body: Sidebar + Main Settings View */}
-        <div className="flex-1 flex overflow-hidden">
-          {/* Sidebar Navigation */}
+        {/* Body: Horizontal tab strip on < sm portrait, Left Sidebar on >= sm */}
+        <div className="flex-1 flex flex-col sm:flex-row overflow-hidden">
+          {/* Sidebar / Top Strip Navigation */}
           <div
             data-gamepad-tabs="true"
-            className="w-52 border-r border-white/10 bg-white/[0.015] p-2.5 space-y-1 shrink-0 overflow-y-auto"
+            className="w-full sm:w-52 border-b sm:border-b-0 sm:border-r border-white/10 bg-white/[0.015] p-2 sm:p-2.5 flex sm:flex-col gap-1 sm:gap-0 sm:space-y-1 shrink-0 overflow-x-auto sm:overflow-x-hidden sm:overflow-y-auto no-scrollbar"
           >
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -487,13 +552,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   key={item.id}
                   onClick={() => setActiveTab(item.id)}
                   data-gamepad-tab-active={isActive ? "true" : undefined}
-                  className={`w-full flex items-center space-x-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer text-left ${
+                  className={`shrink-0 sm:w-full flex items-center space-x-2 sm:space-x-2.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer text-left whitespace-nowrap ${
                     isActive
                       ? "bg-white/15 text-white shadow-sm border border-white/10"
                       : "text-zinc-400 hover:text-white hover:bg-white/5"
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0 text-zinc-400" />
+                  <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-zinc-400" />
                   <span>{item.label}</span>
                 </button>
               );
@@ -501,7 +566,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           {/* Tab Content Pane */}
-          <div className="flex-1 p-6 overflow-y-auto space-y-6 text-xs text-zinc-300">
+          <div className="flex-1 min-h-0 p-4 sm:p-6 overflow-y-auto space-y-6 text-xs text-zinc-300">
             {/* 1. General Tab */}
             {activeTab === "general" && (
               <div className="space-y-5">
@@ -2662,6 +2727,178 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
                 </div>
+
+                {/* Discreet Activity & Error Logs Section */}
+                {(() => {
+                  const errorCount = appLogs.filter(
+                    (l) => l.level === "error" || l.level === "warn"
+                  ).length;
+                  const visibleLogs =
+                    logsFilter === "errors"
+                      ? appLogs.filter((l) => l.level === "error" || l.level === "warn")
+                      : appLogs;
+                  return (
+                    <div
+                      ref={logsSectionRef}
+                      className="bg-white/[0.02] border border-white/5 rounded-xl overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !logsExpanded;
+                          setLogsExpanded(next);
+                          if (next) loadAppLogs();
+                        }}
+                        className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-white/[0.03] transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center space-x-2.5 min-w-0">
+                          <Terminal className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                          <span className="text-xs font-semibold text-zinc-300">
+                            Activity & Error Logs
+                          </span>
+                          {errorCount > 0 ? (
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/25 shrink-0">
+                              {errorCount} {errorCount === 1 ? "issue" : "issues"}
+                            </span>
+                          ) : appLogs.length > 0 ? (
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/5 text-zinc-500 border border-white/10 shrink-0">
+                              {appLogs.length}
+                            </span>
+                          ) : null}
+                        </div>
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 text-zinc-500 transition-transform duration-150 shrink-0 ${
+                            logsExpanded ? "rotate-180" : ""
+                          }`}
+                        />
+                      </button>
+
+                      {logsExpanded && (
+                        <div className="border-t border-white/5">
+                          <div className="px-3 py-2 bg-black/25 border-b border-white/5 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center space-x-1">
+                              <button
+                                type="button"
+                                onClick={() => setLogsFilter("all")}
+                                className={`px-2 py-1 rounded-md text-[10px] font-semibold cursor-pointer transition-colors ${
+                                  logsFilter === "all"
+                                    ? "bg-white/12 text-white"
+                                    : "text-zinc-500 hover:text-zinc-300"
+                                }`}
+                              >
+                                All ({appLogs.length})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setLogsFilter("errors")}
+                                className={`px-2 py-1 rounded-md text-[10px] font-semibold cursor-pointer transition-colors ${
+                                  logsFilter === "errors"
+                                    ? "bg-rose-500/20 text-rose-200"
+                                    : "text-zinc-500 hover:text-zinc-300"
+                                }`}
+                              >
+                                Errors ({errorCount})
+                              </button>
+                            </div>
+
+                            <div className="flex items-center space-x-1">
+                              <button
+                                type="button"
+                                onClick={loadAppLogs}
+                                title="Refresh logs"
+                                className="px-2 py-1 rounded-md text-[10px] font-semibold text-zinc-400 hover:text-white hover:bg-white/10 flex items-center space-x-1 cursor-pointer transition-colors"
+                              >
+                                <RefreshCw className={`w-3 h-3 ${logsLoading ? "animate-spin" : ""}`} />
+                                <span>Refresh</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleCopyLogs}
+                                disabled={visibleLogs.length === 0}
+                                title="Copy visible logs"
+                                className="px-2 py-1 rounded-md text-[10px] font-semibold text-zinc-400 hover:text-white hover:bg-white/10 flex items-center space-x-1 cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                              >
+                                {copiedLogs ? (
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                                <span>{copiedLogs ? "Copied" : "Copy"}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleClearLogs}
+                                disabled={appLogs.length === 0}
+                                title="Clear all logs"
+                                className="px-2 py-1 rounded-md text-[10px] font-semibold text-zinc-400 hover:text-rose-300 hover:bg-rose-500/10 flex items-center space-x-1 cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Clear</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="max-h-64 overflow-y-auto divide-y divide-white/5 bg-black/30 font-mono text-[11px] select-text">
+                            {visibleLogs.length === 0 ? (
+                              <div className="px-4 py-6 text-center text-zinc-500 font-sans text-[11px]">
+                                {logsLoading
+                                  ? "Loading logs..."
+                                  : logsFilter === "errors"
+                                  ? "No errors or warnings recorded."
+                                  : "No activity recorded yet."}
+                              </div>
+                            ) : (
+                              visibleLogs.map((entry, idx) => (
+                                <div
+                                  key={`${entry.timestamp}-${entry.source}-${idx}`}
+                                  className="px-3 py-2 flex items-start gap-2 leading-snug"
+                                >
+                                  <span
+                                    title={entry.timestamp}
+                                    className="text-zinc-600 text-[10px] shrink-0 pt-0.5 tabular-nums"
+                                  >
+                                    {entry.timestamp.length >= 19
+                                      ? entry.timestamp.slice(11, 19)
+                                      : entry.timestamp}
+                                  </span>
+                                  <span
+                                    className={`text-[9px] font-bold uppercase px-1 py-0.5 rounded shrink-0 ${
+                                      entry.level === "error"
+                                        ? "bg-rose-500/15 text-rose-300"
+                                        : entry.level === "warn"
+                                        ? "bg-amber-500/15 text-amber-300"
+                                        : "bg-white/5 text-zinc-400"
+                                    }`}
+                                  >
+                                    {entry.level === "error"
+                                      ? "ERR"
+                                      : entry.level === "warn"
+                                      ? "WARN"
+                                      : "INFO"}
+                                  </span>
+                                  <div className="min-w-0 flex-1 break-words">
+                                    <span className="text-zinc-400 mr-1.5">[{entry.source}]</span>
+                                    <span
+                                      className={
+                                        entry.level === "error"
+                                          ? "text-rose-200"
+                                          : entry.level === "warn"
+                                          ? "text-amber-100"
+                                          : "text-zinc-300"
+                                      }
+                                    >
+                                      {entry.message}
+                                    </span>
+                                  </div>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </div>

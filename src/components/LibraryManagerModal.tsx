@@ -834,12 +834,48 @@ export const LibraryManagerModal: React.FC<LibraryManagerModalProps> = ({
           </button>
         </div>
 
-        {/* Modal Body: Left Categorized Sidebar + Right Content Pane */}
-        <div className="flex-1 flex overflow-hidden">
-          {/* Left Categorized Navigation (Manual, Emulation, Providers) */}
+        {/* Modal Body: Horizontal category strip on < sm portrait, Left Categorized Sidebar on >= sm */}
+        <div className="flex-1 flex flex-col sm:flex-row overflow-hidden">
+          {/* Mobile (< sm) Horizontal Category Strip */}
+          <div className="sm:hidden w-full border-b theme-border bg-black/25 px-2.5 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0 select-none">
+            {[
+              { id: "manual_local" as CategoryTab, label: "Local", icon: "local" },
+              { id: "emulation" as CategoryTab, label: "Emulators", icon: "emulation" },
+              { id: "retroachievements" as CategoryTab, label: "RetroArchv", icon: "retroachievements" },
+              { id: "steam" as CategoryTab, label: "Steam", icon: "steam" },
+              { id: "epic" as CategoryTab, label: "Epic", icon: "epic" },
+              ...EXTRA_PROVIDERS.map((p) => ({ id: p.id, label: p.name, icon: p.id })),
+            ].map((item) => {
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    setActiveTab(item.id);
+                    setShowProviderManualInput(false);
+                    setProviderManualInput("");
+                  }}
+                  className={`shrink-0 flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs whitespace-nowrap transition-all cursor-pointer ${
+                    isActive
+                      ? "bg-white/15 text-white font-semibold border border-white/15"
+                      : "text-slate-400 hover:text-white bg-white/[0.03] border border-white/5"
+                  }`}
+                >
+                  {item.icon === "local" ? (
+                    <FolderOpen className="w-3.5 h-3.5 theme-accent-text shrink-0" />
+                  ) : (
+                    <PlatformIcon platform={item.icon} className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Left Categorized Navigation (Desktop & Landscape >= sm) */}
           <div
             data-gamepad-tabs="true"
-            className="w-64 border-r theme-border bg-black/20 overflow-y-auto p-3 space-y-4 select-none"
+            className="hidden sm:block w-64 border-r theme-border bg-black/20 overflow-y-auto p-3 space-y-4 select-none shrink-0"
           >
             {/* 1. MANUAL & IMPORT */}
             <div>
@@ -1016,7 +1052,7 @@ export const LibraryManagerModal: React.FC<LibraryManagerModalProps> = ({
           </div>
 
           {/* Right Pane: Dynamic based on Active Tab */}
-          <div className="flex-1 p-6 overflow-y-auto bg-transparent">
+          <div className="flex-1 min-h-0 p-4 sm:p-6 overflow-y-auto bg-transparent">
             {/* Status Feedback Toast / Banner */}
             {syncStatusMsg && (
               <div className="mb-4 p-3 theme-accent-subtle-bg border theme-accent-subtle-border rounded-xl theme-accent-text text-xs flex items-center space-x-2 animate-in fade-in duration-200">

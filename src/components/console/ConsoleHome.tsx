@@ -1866,6 +1866,7 @@ export const ConsoleHome: React.FC<ConsoleHomeProps> = ({
                               key={ytEmbed}
                               src={`${ytEmbed}&controls=0&modestbranding=1`}
                               title={primaryTrailer.name || selectedGame.title}
+                              referrerPolicy="strict-origin-when-cross-origin"
                               allow="autoplay; encrypted-media"
                               className="w-full h-full border-0 pointer-events-none scale-[1.03]"
                             />

@@ -940,6 +940,8 @@ export const ConsoleGameDetails: React.FC<ConsoleGameDetailsProps> = ({
                         <iframe
                           src={toYouTubeEmbed(activeTrailer.url)}
                           title={activeTrailer.name}
+                          referrerPolicy="strict-origin-when-cross-origin"
+                          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                           allowFullScreen
                           className="w-full h-full border-0"
                         />
@@ -1138,7 +1140,7 @@ const DetailRow: React.FC<{
 function toYouTubeEmbed(url: string): string {
   const match = url.match(/(?:v=|youtu\.be\/|embed\/)([A-Za-z0-9_-]{11})/);
   if (match && match[1]) {
-    return `https://www.youtube.com/embed/${match[1]}?autoplay=1`;
+    return `https://www.youtube-nocookie.com/embed/${match[1]}?autoplay=1&rel=0`;
   }
   return url;
 }
